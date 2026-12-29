@@ -13,9 +13,12 @@
 //  the limit comes to on this device. Parallel mode is not covered: its apps
 //  run in LiveProcess, a process with a limit of its own.
 //
+//  Below it, folded away, Game Mode: what it does and where iOS switches it.
+//
 
 import os
 import SwiftUI
+import UIKit
 
 enum FlekMemoryLimit {
     static let entitlement = "com.apple.developer.kernel.increased-memory-limit"
@@ -143,5 +146,60 @@ private struct FlekMemoryLimitHelpView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// Game Mode, which iOS turns on for FlekDeck because its Info.plist declares
+/// it, and so for every app in Single Mode. Only iOS can switch it, from the
+/// Game Overlay in Control Center: no API reads or changes it. So the section
+/// says what it does and where the switch is, folded until it is opened.
+struct FlekGameModeSection: View {
+    var body: some View {
+        if Self.isOffered {
+            Section {
+                DisclosureGroup("lc.flek.gameMode.title".loc) {
+                    Text("lc.flek.gameMode.about".loc)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    step(1, (Self.opensControlCenterFromBottom ? "lc.flek.gameMode.step1.homeButton" : "lc.flek.gameMode.step1").loc)
+                    step(2, "lc.flek.gameMode.step2".loc)
+                    step(3, "lc.flek.gameMode.step3".loc)
+                    Text("lc.flek.gameMode.kept".loc)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// Game Mode came to iPhone and iPad with iOS 18. On a Mac it is
+    /// switched another way.
+    private static var isOffered: Bool {
+        guard #available(iOS 18.0, *) else {
+            return false
+        }
+        return !ProcessInfo.processInfo.isiOSAppOnMac && !ProcessInfo.processInfo.isMacCatalystApp
+    }
+
+    /// iPhones with a Home button open Control Center from the bottom edge,
+    /// every other iPhone and iPad from the top-right corner. Only an iPhone
+    /// with a Home button has no home indicator, so no inset at its foot.
+    private static var opensControlCenterFromBottom: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone else {
+            return false
+        }
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first
+        return window?.safeAreaInsets.bottom == 0
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        Label {
+            Text(text)
+        } icon: {
+            Image(systemName: "\(number).circle.fill")
+                .foregroundStyle(.tint)
+        }
     }
 }

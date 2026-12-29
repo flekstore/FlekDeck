@@ -197,14 +197,13 @@ struct LCMultiLCManagementView : View, InstallAnotherLCButtonDelegate {
         }
         
         do {
+            // The copy starts from FlekDeck's own Info.plist, which declares
+            // Game Mode and the games category, so each switch writes its
+            // "off" state too instead of only adding keys.
             var extraInfo: [String : Any] = [:]
-            if useGameCategory {
-                extraInfo["LSApplicationCategoryType"] = "public.app-category.games"
-            }
-            if allowGameMode {
-                extraInfo["GCSupportsGameMode"] = true
-                extraInfo["LSSupportsGameMode"] = true
-            }
+            extraInfo["LSApplicationCategoryType"] = useGameCategory ? "public.app-category.games" : "public.app-category.education"
+            extraInfo["GCSupportsGameMode"] = allowGameMode
+            extraInfo["LSSupportsGameMode"] = allowGameMode
             let packedIpaUrl = try LCUtils.archiveIPA(withBundleName: name, includingExtraInfoDict: extraInfo)
             
             shareURL = packedIpaUrl

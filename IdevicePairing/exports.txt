@@ -7,7 +7,7 @@ _idevice_error_free
 _idevice_string_free
 _idevice_data_free
 _rp_pairing_file_read
-_tunnel_create_remotexpc
+_tunnel_create_rppairing
 _adapter_free
 _rsd_handshake_free
 _syslog_relay_connect_rsd

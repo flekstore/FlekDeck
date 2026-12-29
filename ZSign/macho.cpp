@@ -271,10 +271,16 @@ bool is_64bit_macho(const char *filepath) {
         return false; // Failed to open file
     }
 
-    uint32_t magic;
-    fread(&magic, sizeof(uint32_t), 1, file);
+    mach_header_64 header = {};
+    size_t length = fread(&header, 1, sizeof(header), file);
     fclose(file);
 
-    // check 64-bit Mach-O magic number
-    return magic == MH_MAGIC_64 || magic == FAT_CIGAM;
+    // A fat file is taken as it is: its slices are looked at when it's signed.
+    if (length >= sizeof(header.magic) && header.magic == FAT_CIGAM) {
+        return true;
+    }
+    // Only code for the CPU. A Metal archive (.mtl4a) is a 64-bit Mach-O as well,
+    // but for the GPU: it can't hold a signature and doesn't need one, and trying
+    // to sign it failed the whole install.
+    return length == sizeof(header) && header.magic == MH_MAGIC_64 && header.cputype == CPU_TYPE_ARM64;
 }

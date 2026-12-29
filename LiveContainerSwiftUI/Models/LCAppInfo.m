@@ -6,6 +6,7 @@
 #import "LCAppInfo.h"
 #import "LCUtils.h"
 #import "../../LiveContainer/LCSharedUtils.h"
+#import "../../LiveContainer/Localization.h"
 
 
 @implementation LCAppInfo
@@ -105,8 +106,23 @@
     } else if (_infoPlist[@"CFBundleExecutable"]) {
         return _infoPlist[@"CFBundleExecutable"];
     } else {
-        return @"App Corrupted, Please Reinstall This App";
+        return @"lc.flek.appInfo.corrupted".loc;
     }
+}
+
+// Info.plist holds the name itself. This records that it was typed rather than
+// the app's or the listing's, which an update has no other way to tell.
+- (NSString*)customDisplayName {
+    return _info[@"LCCustomDisplayName"];
+}
+
+- (void)setCustomDisplayName:(NSString*)customDisplayName {
+    if(customDisplayName.length > 0) {
+        _info[@"LCCustomDisplayName"] = customDisplayName;
+    } else {
+        [_info removeObjectForKey:@"LCCustomDisplayName"];
+    }
+    [self save];
 }
 
 - (NSString*)version {
@@ -198,18 +214,14 @@
     // from the bundle. It is kept under its own name rather than in the cache
     // files below, which "Clear Icon Cache" deletes — a deliberate choice must
     // survive that. The same image is used for both appearances.
-    NSString* customIconPath = [_bundlePath stringByAppendingPathComponent:@"LCCustomIcon.png"];
-    if([NSFileManager.defaultManager fileExistsAtPath:customIconPath]) {
-        CGImageRef customImageRef = loadCGImageFromURL([NSURL fileURLWithPath:customIconPath]);
-        if(customImageRef) {
-            UIImage* customIcon = [UIImage imageWithCGImage:customImageRef];
-            if(isDarkIcon) {
-                _cachedIconDark = customIcon;
-            } else {
-                _cachedIcon = customIcon;
-            }
-            return customIcon;
+    UIImage* customIcon = [self loadCustomIcon];
+    if(customIcon) {
+        if(isDarkIcon) {
+            _cachedIconDark = customIcon;
+        } else {
+            _cachedIcon = customIcon;
         }
+        return customIcon;
     }
 
     // check if icon is cached on disk
@@ -255,8 +267,59 @@
     _cachedIconDark = nil;
 }
 
+// Written by FlekInstallOverrides when an icon is picked in the installer.
+- (NSString*)customIconPath {
+    return [_bundlePath stringByAppendingPathComponent:@"LCCustomIcon.png"];
+}
+
+- (bool)hasCustomIcon {
+    return [NSFileManager.defaultManager fileExistsAtPath:[self customIconPath]];
+}
+
+// The picked icon as stored, or nil when the app has none.
+- (UIImage*)loadCustomIcon {
+    if(!self.hasCustomIcon) {
+        return nil;
+    }
+    CGImageRef imageRef = loadCGImageFromURL([NSURL fileURLWithPath:[self customIconPath]]);
+    if(!imageRef) {
+        return nil;
+    }
+    UIImage* image = [UIImage imageWithCGImage:imageRef];
+    CGImageRelease(imageRef);
+    return image;
+}
+
+// The picked icon made square for the iOS home screen the way the installer
+// previews it: scaled to fill and centred, never stretched. 180 px is a home
+// screen icon on a 3x iPhone, the most any device draws one at.
+- (UIImage*)homeScreenCustomIcon {
+    UIImage* image = [self loadCustomIcon];
+    if(!image || image.size.width <= 0 || image.size.height <= 0) {
+        return nil;
+    }
+    CGFloat side = 180;
+    CGFloat ratio = MAX(side / image.size.width, side / image.size.height);
+    CGSize drawSize = CGSizeMake(image.size.width * ratio, image.size.height * ratio);
+    CGRect drawRect = CGRectMake((side - drawSize.width) / 2, (side - drawSize.height) / 2, drawSize.width, drawSize.height);
+
+    UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat preferredFormat];
+    format.scale = 1;
+    format.opaque = NO;
+    format.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+    UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side) format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext* context) {
+        [image drawInRect:drawRect];
+    }];
+}
+
 - (UIImage *)generateLiveContainerWrappedIconWithStyle:(GeneratedIconStyle)style {
-    UIImage* icon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:style hasBorder:NO];
+    // A picked icon stands in for the app's own here as well, or the App Clip
+    // and Save App Icon would bring back the icon the user replaced.
+    UIImage* icon = [self homeScreenCustomIcon];
+    if(!icon) {
+        icon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:style hasBorder:NO];
+    }
     if (![NSUserDefaults.standardUserDefaults boolForKey:@"LCFrameShortcutIcons"]) {
         return icon;
     }
@@ -289,7 +352,7 @@
         @"IgnoreManifestScope": @YES,
         @"IsRemovable": @YES,
         @"Label": self.displayName,
-        @"PayloadDescription": [NSString stringWithFormat:@"Web Clip for launching %@ (%@) in FlekDeck", self.displayName, self.bundlePath.lastPathComponent],
+        @"PayloadDescription": [NSString stringWithFormat:@"lc.flek.webClip.description %@ %@".loc, self.displayName, self.bundlePath.lastPathComponent],
         @"PayloadDisplayName": self.displayName,
         @"PayloadIdentifier": self.bundleIdentifier,
         @"PayloadType": @"com.apple.webClip.managed",
@@ -301,7 +364,7 @@
     };
     return @{
         @"ConsentText": @{
-            @"default": [NSString stringWithFormat:@"This profile installs a web clip which opens %@ (%@) in FlekDeck", self.displayName, self.bundlePath.lastPathComponent]
+            @"default": [NSString stringWithFormat:@"lc.flek.webClip.consent %@ %@".loc, self.displayName, self.bundlePath.lastPathComponent]
         },
         @"PayloadContent": @[payload],
         @"PayloadDescription": payload[@"PayloadDescription"],
@@ -330,7 +393,7 @@
     NSMutableDictionary *infoPlist = _infoPlist;
     if (!info) {
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SigningInProgress"];
-        completetionHandler(NO, @"Info.plist not found");
+        completetionHandler(NO, @"lc.flek.appInfo.infoPlistNotFound".loc);
         return;
     }
     NSFileManager* fm = NSFileManager.defaultManager;
@@ -360,7 +423,7 @@
                     info[@"LCTweakLoaderCantInject"] = @YES;
                     info[@"dontInjectTweakLoader"] = @YES;
                 }
-                if(patchResult & PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH) {
+                if(patchResult & (PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH | PATCH_EXEC_RESULT_MISALIGNED_LINKEDIT_STRING_POOL)) {
                     info[@"segCountMismatch"] = @YES;
                 }
             }
@@ -368,7 +431,7 @@
         });
         is32bit = !has64bitSlice;
         if (isEncrypted) {
-            error = @"The app you tried to install is encrypted. Please provide decrypted app.";
+            error = @"lc.flek.appInfo.encrypted".loc;
         }
         if (error) {
             [NSUserDefaults.standardUserDefaults removeObjectForKey:@"SigningInProgress"];
@@ -619,15 +682,23 @@
     [self save];
 }
 
+// Fix File Picker: the choice made in the app's settings, else on, except for an app
+// that uses the legacy fix, which keeps that one alone. The older fixFilePickerNew key
+// only counts when YES: every app updated while this fix was off by default had NO
+// written into it. TweakLoader/DocumentPicker.m applies the same rule inside the app.
 - (bool)fixFilePickerNew {
-    if(_info[@"fixFilePickerNew"] != nil) {
-        return [_info[@"fixFilePickerNew"] boolValue];
-    } else {
-        return NO;
+    if(_info[@"fixFilePickerChoice"] != nil) {
+        return [_info[@"fixFilePickerChoice"] boolValue];
     }
+    if([_info[@"fixFilePickerNew"] boolValue]) {
+        return YES;
+    }
+    return !self.doSymlinkInbox;
 }
 
 - (void)setFixFilePickerNew:(bool)fixFilePickerNew {
+    _info[@"fixFilePickerChoice"] = @(fixFilePickerNew);
+    // Kept in step for builds that read only the older key.
     _info[@"fixFilePickerNew"] = @(fixFilePickerNew);
     [self save];
 }
@@ -655,6 +726,16 @@
 
 - (void)setSpoofLocation:(bool)spoofLocation {
     _info[@"spoofLocation"] = @(spoofLocation);
+    [self save];
+}
+
+// Read under the same key by LCBootstrap.m and TweakLoader.
+- (bool)flekGeode {
+    return [_info[@"flekGeode"] boolValue];
+}
+
+- (void)setFlekGeode:(bool)flekGeode {
+    _info[@"flekGeode"] = @(flekGeode);
     [self save];
 }
 

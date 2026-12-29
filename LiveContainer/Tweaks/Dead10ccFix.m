@@ -37,6 +37,11 @@ void initDead10ccFix(void) {
     if(NSUserDefaults.isLiveProcess) {
         fix = [[Dead10ccFix alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:fix selector:@selector(handleAppDidEnterBackground:) name:NSExtensionHostDidEnterBackgroundNotification object:nil];
+        // From iOS 18 that one never comes: FlekDeck stops the extension's notes
+        // (AppSceneViewController), and iOS sends the app's scene to the background
+        // instead. Without this nothing was marked there, and iOS ended apps such as
+        // Spotify soon after the user went home.
+        [NSNotificationCenter.defaultCenter addObserver:fix selector:@selector(handleAppDidEnterBackground:) name:@"UIApplicationDidEnterBackgroundNotification" object:nil];
     } else if (NSUserDefaults.isSharedApp){
         fix = [[Dead10ccFix alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:fix selector:@selector(handleAppDidEnterBackground:) name:@"UIApplicationDidEnterBackgroundNotification" object:nil];
@@ -82,7 +87,9 @@ void initDead10ccFix(void) {
         uint64_t count = pidinfo_size / sizeof(struct proc_fdinfo);
         struct proc_fdinfo *fdinfo = (struct proc_fdinfo *)pidinfo;
         
-        while (count--) {
+        // Stepped here, so that a file skipped below, such as one closed in the
+        // meantime, doesn't keep the rest from being looked at.
+        for (; count > 0; count--, fdinfo++) {
             if (fdinfo->proc_fdtype == PROX_FDTYPE_VNODE) {
                 struct vnode_fdinfowithpath vnodeinfo;
                 //memset(&vnodeinfo, 0, 0x200); // TODO: Why not sizeof(vnodeinfo)?
@@ -109,7 +116,6 @@ void initDead10ccFix(void) {
                 path = [path stringByStandardizingPath];
                 [openFilePaths addObject:path];
             }
-            fdinfo++;
         }
     }
     free(pidinfo);

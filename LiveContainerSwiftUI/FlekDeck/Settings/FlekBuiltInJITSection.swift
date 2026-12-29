@@ -68,6 +68,9 @@ struct FlekBuiltInJITSection: View {
     /// can come up.
     @State private var importsAfterSheet = false
     @State private var readiness = Readiness.unchecked
+    /// The check found that this iPhone no longer takes the pairing file: it
+    /// has FlekDeck paired no more, so step 1 is to be done again.
+    @State private var pairingGone = false
     /// When the check last passed, or zero. Kept, so that the step stays
     /// ticked between visits, until something it checked has changed.
     @AppStorage("FlekJITReadyAt") private var readyAt = 0.0
@@ -214,7 +217,7 @@ struct FlekBuiltInJITSection: View {
     /// The step to do next. Its button is the filled one, so that one thing on
     /// the page always stands out as what to tap.
     private var nextStep: Int {
-        if !pairingFileFound {
+        if !pairingFileFound || pairingGone {
             return 1
         }
         if FlekLoopbackVPN.isAvailable, !vpn.isConfigured {
@@ -227,6 +230,7 @@ struct FlekBuiltInJITSection: View {
     private func setupChanged() {
         readiness = .unchecked
         readyAt = 0
+        pairingGone = false
     }
 
     // MARK: Without Premium
@@ -355,25 +359,24 @@ struct FlekBuiltInJITSection: View {
 
     @ViewBuilder
     private var pairingStep: some View {
-        step(1, isDone: pairingFileFound,
+        step(1, isDone: pairingFileFound && !pairingGone,
              title: "lc.flek.jit.step1.title".loc,
-             caption: pairingCaption) {
+             caption: pairingCaption,
+             captionColor: pairingGone ? .red : .secondary) {
             if pairingFileFound {
-                Menu("lc.flek.jit.replace".loc) {
-                    Button {
-                        createPairingFile()
-                    } label: {
-                        Text("lc.flek.jit.pair.create".loc)
-                        Text(onDeviceCaption)
-                    }
-                    .disabled(!isOnDevicePairingOffered)
-                    Button("lc.flek.jit.pair.fromComputer".loc) {
-                        pairingSheet = .importHelp
-                    }
+                // Filled where the file has stopped working, as the thing to
+                // do next.
+                if pairingGone {
+                    replaceMenu
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                } else {
+                    replaceMenu
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.small)
             }
         }
         .sheet(item: $pairingSheet, onDismiss: pairingSheetClosed) { sheet in
@@ -424,6 +427,22 @@ struct FlekBuiltInJITSection: View {
         }
     }
 
+    /// The ways to a new pairing file, once there is one.
+    private var replaceMenu: some View {
+        Menu("lc.flek.jit.replace".loc) {
+            Button {
+                createPairingFile()
+            } label: {
+                Text("lc.flek.jit.pair.create".loc)
+                Text(onDeviceCaption)
+            }
+            .disabled(!isOnDevicePairingOffered)
+            Button("lc.flek.jit.pair.fromComputer".loc) {
+                pairingSheet = .importHelp
+            }
+        }
+    }
+
     /// One of the ways to a pairing file, set in under the step it belongs to.
     private func pairingOption(title: String, caption: String, button: String, isProminent: Bool,
                                isEnabled: Bool = true, isBusy: Bool = false,
@@ -467,6 +486,9 @@ struct FlekBuiltInJITSection: View {
         guard pairingFileFound else {
             // What the file is for, over the two ways to get one.
             return "lc.flek.jit.step1.caption".loc
+        }
+        if pairingGone {
+            return "lc.flek.jit.step1.gone".loc
         }
         return (pairingMadeOnDevice ? "lc.flek.jit.step1.done.created" : "lc.flek.jit.step1.done").loc
     }
@@ -722,6 +744,9 @@ struct FlekBuiltInJITSection: View {
     ///   runs, for a report the share sheet is then opened with.
     private func checkReadiness(report: FlekJITReport? = nil) {
         readiness = .checking(Self.stepText(0, -1))
+        // The VPN is turned off again after a check that passes, as after a
+        // launch (FlekJITVPNWatch).
+        FlekJITVPNWatch.shared.began()
         Task {
             // FlekDeck's own VPN is turned on for the check as it is for a
             // launch. If it does not come up, the check says so in its own way.
@@ -733,22 +758,55 @@ struct FlekBuiltInJITSection: View {
                     report?.note("VPN did not turn on: \(error.localizedDescription)")
                 }
             }
-            // Over mobile data the device does not answer however the VPN is,
-            // and on no connection at all a VPN that is off cannot start. The
-            // check would only say that it timed out and ask about the VPN.
-            let isReachable = await FlekBuiltInJIT.isDeviceReachable()
-            report?.note(isReachable ? "Device answers through the VPN" : "Device does not answer through the VPN")
-            if !isReachable, let reason = await connectionReason() {
-                readiness = .failed(reason)
-                readyAt = 0
-                if let report {
-                    Self.checkQueue.async {
-                        let file = report.finish(result: reason)
-                        DispatchQueue.main.async { reportFinished(file) }
-                    }
+            // The device's pairing service, on the port it was last found on
+            // or on 49152, and where it is on neither, wherever it has moved
+            // to (FlekJITPort). Not looked for over mobile data, where it would
+            // not answer anywhere, nor on no network before the developer disk
+            // image has been downloaded, as the check would then need one, nor
+            // where it turns connections down. With mobile data in use beside
+            // Wi-Fi it is looked for: it may have moved there as anywhere.
+            let connectionBefore = await FlekBuiltInJIT.connection()
+            let lookup = await FlekJITPort.find(search: false)
+            var found = lookup.found
+            if found == nil, lookup.turnedDownOn == nil, connectionBefore != .mobileData,
+               connectionBefore != .offline || FlekBuiltInJIT.hasDiskImage {
+                found = await FlekJITPort.search {
+                    readiness = .checking("lc.flek.jit.step.findingPort".loc)
                 }
+            }
+            // What the device is connected through, which can rule the check
+            // out before it starts (connectionReason). As it is once the search
+            // is over, which takes a while: iOS starts and stops using mobile
+            // data beside Wi-Fi by itself.
+            let connection = await FlekBuiltInJIT.connection()
+            if let found {
+                report?.note("Pairing service answers on port \(found.port), \(found.source.reportName)")
+            } else if let port = lookup.turnedDownOn {
+                report?.note("Pairing service on port \(port) drops every connection unanswered, even one that says nothing: the iPhone has no host paired")
+            } else {
+                report?.note("Pairing service does not answer through the VPN, on any port")
+            }
+            // This iPhone has FlekDeck paired no more, and turns every
+            // connection down until it has again: a new pairing file is what
+            // helps, and StikJIT would only end in a socket error. Over mobile
+            // data, where JIT cannot start whatever is paired, that comes
+            // first.
+            if found == nil, lookup.turnedDownOn != nil, connection != .mobileData {
+                pairingGone = true
+                endCheck(failedWith: "lc.flek.jit.check.pairingGone".loc, report: report)
                 return
             }
+            // Over mobile data the device does not answer however the VPN is,
+            // and on no connection at all a VPN that is off cannot start, nor
+            // the disk image be downloaded. The check would only say that it
+            // timed out and ask about the VPN.
+            if let reason = connectionReason(connection, found: found) {
+                endCheck(failedWith: reason, report: report)
+                return
+            }
+            // How far StikJIT got, which tells a connection the iPhone
+            // dropped from one the network did.
+            let stageSeen = StageSeen()
             Self.checkQueue.async {
                 if let report {
                     DispatchQueue.main.async {
@@ -757,6 +815,7 @@ struct FlekBuiltInJITSection: View {
                     report.startDeviceLog()
                 }
                 let error = LCUtils.prepareBuiltInJIT { stage, fraction in
+                    stageSeen.note(stage)
                     report?.noteStage(stage, fraction)
                     let step = Self.stepText(stage, fraction)
                     DispatchQueue.main.async {
@@ -770,20 +829,76 @@ struct FlekBuiltInJITSection: View {
                 }
                 DispatchQueue.main.async {
                     if let error = error as NSError? {
-                        // Code 1 is StikJITPreflight's "nothing answered", which is
+                        // On no network that is what is missing: the disk image
+                        // is mounted with Apple's signature for this device,
+                        // which StikJIT asks Apple's server for. Elsewhere, code
+                        // 1 is StikJITPreflight's "nothing answered", which is
                         // nearly always the VPN that leads back to the device.
-                        let hint = error.code == 1 ? "\n" + "lc.flek.jit.unreachableHint".loc : ""
+                        // A session the iPhone turned down as it began may be
+                        // a pairing it no longer has, which a new file puts
+                        // right. A disk image that could not be downloaded or
+                        // signed with a network there is that network's doing.
+                        let hint: String
+                        if connection == .offline {
+                            hint = "\n" + "lc.flek.jit.check.noNetwork".loc
+                        } else if error.code == 1 {
+                            hint = "\n" + "lc.flek.jit.unreachableHint".loc
+                        } else if FlekBuiltInJIT.isPairingRefused(error.localizedDescription, stage: stageSeen.furthest) {
+                            hint = "\n" + "lc.flek.jit.check.pairingRefused".loc
+                            pairingGone = true
+                        } else if let trouble = FlekBuiltInJIT.diskImageTrouble(in: error.localizedDescription) {
+                            switch trouble {
+                            case .download: hint = "\n" + "lc.flek.jit.check.diskImageDownload".loc
+                            case .signing: hint = "\n" + "lc.flek.jit.check.diskImageSigning".loc
+                            }
+                        } else {
+                            hint = ""
+                        }
                         readiness = .failed(error.localizedDescription + hint)
                         readyAt = 0
                     } else {
                         readiness = .ready
                         readyAt = Date().timeIntervalSince1970
+                        pairingGone = false
                     }
+                    FlekJITVPNWatch.shared.ended(succeeded: error == nil)
                     if report != nil {
                         reportFinished(file)
                     }
                 }
             }
+        }
+    }
+
+    /// Ends a check that cannot pass, before StikJIT is asked, with `reason`.
+    private func endCheck(failedWith reason: String, report: FlekJITReport?) {
+        readiness = .failed(reason)
+        readyAt = 0
+        FlekJITVPNWatch.shared.ended(succeeded: false)
+        if let report {
+            Self.checkQueue.async {
+                let file = report.finish(result: reason)
+                DispatchQueue.main.async { reportFinished(file) }
+            }
+        }
+    }
+
+    /// The furthest of StikJIT's stages a check has come to: noted on
+    /// StikJIT's thread, read once the check is over.
+    private final class StageSeen: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stage = 0
+
+        func note(_ stage: Int) {
+            lock.lock()
+            self.stage = max(self.stage, stage)
+            lock.unlock()
+        }
+
+        var furthest: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return stage
         }
     }
 
@@ -831,15 +946,25 @@ struct FlekBuiltInJITSection: View {
         .disabled(isChecking)
     }
 
-    /// Why the device does not answer, where that is down to what it is
+    /// Why the check cannot pass, where that is down to what the device is
     /// connected through, with the one thing to do about it next.
-    private func connectionReason() async -> String? {
-        switch await FlekBuiltInJIT.connection() {
-        case .mobileData:
+    /// - Parameter found: Where the pairing service answered, if it did.
+    private func connectionReason(_ connection: FlekBuiltInJIT.Connection?, found: FlekJITPort.Found?) -> String? {
+        switch connection {
+        case .mobileData where found == nil:
             // FlekDeck's own VPN has just been turned on, and stays on.
             return (vpn.isConfigured ? "lc.flek.jit.check.mobileData" : "lc.flek.jit.check.mobileData.other").loc
-        case .offline where vpn.isConfigured && !vpn.isOn:
+        case .wifiAndMobileData where found == nil && FlekJITPort.isRoutedThroughTunnel():
+            // Found on no port. On Wi-Fi already, so only Mobile Data is to go
+            // off. With no VPN up that is what is missing, which the check
+            // says in its own way.
+            return "lc.flek.jit.check.wifiAndMobileData".loc
+        case .offline where found == nil && vpn.isConfigured && !vpn.isOn:
             return "lc.flek.jit.check.offline".loc
+        case .offline where found == nil || !FlekBuiltInJIT.hasDiskImage:
+            // The VPN is on, but nothing answers through it, or the disk image
+            // is still to be downloaded: a network is what is missing.
+            return "lc.flek.jit.check.noNetwork".loc
         default:
             return nil
         }
@@ -1058,6 +1183,9 @@ struct FlekPairingImportHelpView: View {
             .navigationTitle("lc.flek.jit.importHelp.title".loc)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    FlekBarTitle("lc.flek.jit.importHelp.title".loc)
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("lc.common.cancel".loc) {
                         dismiss()

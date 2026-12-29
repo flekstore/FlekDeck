@@ -159,8 +159,7 @@ struct FlekUDIDProfileView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text("lc.flek.udidProfile.title".loc)
-                        .font(.headline)
+                    FlekBarTitle("lc.flek.udidProfile.title".loc)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {

@@ -23,13 +23,13 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .StikJIT: "StikDebug"
-        case .StikJITLC: "StikDebug (Another FlekDeck)"
+        case .StikJITLC: "lc.flek.jitEnabler.stikDebugAnother".loc
         case .StosDebug: "StosDebug"
-        case .StosDebugLC: "StosDebug (Another FlekDeck)"
+        case .StosDebugLC: "lc.flek.jitEnabler.stosDebugAnother".loc
         case .SideStore: "SideStore"
-        case .JITStreamerEBLegacy: "JitStreamer-EB (Relaunch)"
+        case .JITStreamerEBLegacy: "lc.flek.jitEnabler.jitStreamerRelaunch".loc
         case .SideJITServer: "SideJITServer/JITStreamer 2.0"
-        case .StikJITHeadless: "FlekJIT (Built-in)"
+        case .StikJITHeadless: "lc.flek.jitEnabler.builtIn".loc
         }
     }
 
@@ -54,6 +54,11 @@ struct LCSettingsView: View {
     @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
     @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
     @AppStorage("LCDontSignApp", store: LCUtils.appGroupUserDefault) var dontSignApp = false
+    /// The language picked for FlekDeck, named on its row; nil while it
+    /// follows the device (FlekLanguageView.swift).
+    @AppStorage(FlekAppLanguage.sharedKey, store: LCUtils.appGroupUserDefault) var chosenLanguage: String?
+    /// The Developer Mode row that brings the language screen back was used.
+    @State private var languageScreenArmed = false
     @AppStorage("LCCustomBundleIdEnabled", store: LCUtils.appGroupUserDefault) var customBundleIdEnabled = false
     @AppStorage("LCStrictHiding", store: LCUtils.appGroupUserDefault) var strictHiding = false
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
@@ -88,7 +93,7 @@ struct LCSettingsView: View {
     @AppStorage("LCIgnoreJITOnLaunch") var ignoreJITOnLaunch = false
     @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator : String = ""
     @AppStorage("LCKeepSelectedWhenQuit") var keepSelectedWhenQuit = false
-    @AppStorage("LCWaitForDebugger") var waitForDebugger = false
+    @AppStorage("FlekWaitForDebugger") var waitForDebugger = false
     @AppStorage("LCSharePrivateDataWithLiveProcess") var sharePrivateDataWithLiveProcess = false
     @AppStorage("LCOpenPrivateAppsWithoutCopying") var openPrivateAppsWithoutCopying = false
     @AppStorage("FlekPairWithoutCode") var pairWithoutCode = false
@@ -305,13 +310,16 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
+                // A newer FlekDeck, while there is one.
+                FlekSelfUpdateSection()
+
                 // MARK: - Categories
                 Section {
                     // Where the certificate is imported and Premium shown. It
                     // carries the red mark while there is no certificate, or one
                     // that no longer works, and while an end of Premium has not
                     // been looked at — what the Settings icon on the home screen
-                    // counts.
+                    // counts, with a newer FlekDeck, marked on its row above.
                     NavigationLink { generalPage } label: {
                         HStack(spacing: 0) {
                             categoryRow("lc.flek.cat.general".loc, "gear", .gray, iconSize: 20)
@@ -323,6 +331,17 @@ struct LCSettingsView: View {
                     }
                     NavigationLink { FlekPersonalizationView() } label: {
                         categoryRow("lc.flek.personalization".loc, "paintbrush.fill", .purple)
+                    }
+                    NavigationLink { FlekLanguageView() } label: {
+                        HStack(spacing: 0) {
+                            categoryRow("lc.common.language".loc, "globe", .indigo, iconSize: 19)
+                            if let chosenLanguage {
+                                Spacer(minLength: 8)
+                                Text(FlekAppLanguage.ownName(chosenLanguage))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                     NavigationLink { launchBehaviorPage } label: {
                         categoryRow("lc.flek.cat.launch".loc, FlekSymbol.appGrid, .blue, iconSize: 22)
@@ -344,7 +363,7 @@ struct LCSettingsView: View {
                         categoryRow("lc.flek.cat.signing".loc, "signature", .mint, iconSize: 15)
                     }
                     NavigationLink { LCTweaksView() } label: {
-                        categoryRow("Tweaks", "wrench.and.screwdriver.fill", .orange, iconSize: 17)
+                        categoryRow("lc.tabView.tweaks".loc, "wrench.and.screwdriver.fill", .orange, iconSize: 17)
                     }
                     NavigationLink { FlekAboutView() } label: {
                         categoryRow("lc.flek.cat.about".loc, "info.circle", .gray, iconSize: 20)
@@ -356,6 +375,12 @@ struct LCSettingsView: View {
                     linkRow("GitHub", "lc.flek.sourceCode".loc, action: openFlekDeckRepo)
                     linkRow("Twitter", "khanhduytran0", action: openTwitter)
                     linkRow("GitHub", "GitHub - Huge_Black", action: openGitHub2)
+                }
+                // Right above the version it goes up to.
+                Section {
+                    NavigationLink { FlekVersionHistoryPage() } label: {
+                        FlekDeckSettingsLabel(title: "lc.flek.versionHistory".loc)
+                    }
                 } footer: {
                     // Centred so it closes the page with the version and build lines
                     // below it, rather than trailing off to one side of them. A Text
@@ -384,7 +409,7 @@ struct LCSettingsView: View {
                         }
                     
                     HStack(spacing:0){
-                        Text("Build: ")
+                        Text("lc.flek.settings.buildFrom".loc)
                             .foregroundStyle(.gray)
                         // A Link here would take over the whole Form row and swallow
                         // the version tap above it, so open the URL by hand instead.
@@ -418,15 +443,31 @@ struct LCSettingsView: View {
                                 .foregroundStyle(.red)
                                 .font(.title3)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("iOS Beta Detected")
+                                Text("lc.flek.iosBeta.detected".loc)
                                     .font(.subheadline.bold())
                                     .foregroundStyle(.red)
-                                Text("Beta versions of iOS may cause certificate revocation. Apps and features may not work correctly. Please roll back to the stable release version.")
+                                Text("lc.flek.iosBeta.message".loc)
                                     .font(.caption)
                                     .foregroundStyle(.red.opacity(0.8))
                             }
                         }
                         .padding(.vertical, 4)
+                    }
+                }
+
+                if sharedModel.developerMode {
+                    // Developer-only, for trying the language screen a new
+                    // FlekDeck opens with without installing it afresh.
+                    Section {
+                        Button("Show Language Screen on Next Start") {
+                            FlekLanguageWelcome.showAgain()
+                            languageScreenArmed = true
+                        }
+                        .disabled(languageScreenArmed)
+                    } footer: {
+                        if languageScreenArmed {
+                            Text("Close FlekDeck and open it again to see it.")
+                        }
                     }
                 }
 
@@ -588,10 +629,15 @@ struct LCSettingsView: View {
                         } message: { note in
                             Text(note)
                         }
+
+                        // MARK: - FlekDeck update
+                        FlekSelfUpdateCheckRow()
                     } header: {
                         Text("Diagnostics")
                     }
                     Section {
+                        FlekSelfUpdatePreviewToggle()
+                        FlekWhatsNewPreviewButton()
                         if #available(iOS 16.1, *) {
                             Toggle(isOn: $showRotationPanel) {
                                 Text("lc.settings.rotationOverlay".loc)
@@ -688,20 +734,14 @@ struct LCSettingsView: View {
                         } label: {
                             Text("Reset Symbol Offsets")
                         }
-                        #if is32BitSupported
-                        HStack {
-                            Text("LiveExec32 .app path")
-                            Spacer()
-                            TextField("", text: $liveExec32Path)
-                                .multilineTextAlignment(.trailing)
-                        }
-                        #endif
                         // Upstream puts this picker in its own section at the root of
                         // Settings. FlekDeck's root is a list of categories, so it lives
                         // here instead, and only once an emulator is actually installed.
+                        // With none chosen, a 32-bit app takes the first one installed
+                        // (see Flek32BitSupport).
                         if !sharedModel.arm32EmuApps.isEmpty {
                             Picker(selection: $selected32BitEmulator) {
-                                Text("lc.common.none".loc).tag("")
+                                Text("lc.flek.bit32.automatic".loc).tag("")
                                 ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
                                     Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
                                 }
@@ -832,14 +872,8 @@ struct LCSettingsView: View {
         }
     }
 
-    /// The red mark iOS puts on a Settings row that needs the user, as it
-    /// badges General while an update waits.
     private var attentionMark: some View {
-        Image(systemName: "exclamationmark.circle.fill")
-            .font(.system(size: 20))
-            .symbolRenderingMode(.palette)
-            .foregroundStyle(.white, .red)
-            .accessibilityLabel(attentionReason)
+        FlekAttentionMark(reason: attentionReason)
     }
 
     /// What the mark is for, the certificate first.
@@ -881,6 +915,7 @@ struct LCSettingsView: View {
                     Text("lc.settings.silentOpenWebPageDesc".loc)
                 }
                 
+                Flek32BitSupportSection()
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .principal) { Text("lc.flek.cat.launch".loc).font(.headline) } }
@@ -1016,7 +1051,7 @@ struct LCSettingsView: View {
                         }
                         Text("SideJITServer/JITStreamer 2.0").tag(JITEnablerType.SideJITServer)
                         Text("StikDebug").tag(JITEnablerType.StikJIT)
-                        Text("StikDebug (Another FlekDeck)").tag(JITEnablerType.StikJITLC)
+                        Text(JITEnablerType.StikJITLC.displayName).tag(JITEnablerType.StikJITLC)
                         // Not offered any more: SideStore, whose link does not
                         // enable JIT on its own, and JitStreamer-EB, which is
                         // no longer maintained. One chosen earlier stays
@@ -1058,9 +1093,9 @@ struct LCSettingsView: View {
                 Section{
                     AgeConfirmationView()
                 } header: {
-                    Text("Sensitive Content")
+                    Text("lc.flek.content.sensitive".loc)
                 } footer: {
-                    Text("Enabling this option will grant access to applications with strict age restrictions and the \"Adult\" category.")
+                    Text("lc.flek.content.sensitiveFooter".loc)
                 }
                 
                 if sharedModel.isHiddenAppUnlocked {
@@ -1209,14 +1244,14 @@ struct LCSettingsView: View {
                         errorInfo = "lc.settings.importCertFromBuiltinSideStore.certNotFounndErr".loc
                         errorShow = true
                     } else {
-                        errorInfo = "Keychain read error: \(status)"
+                        errorInfo = "lc.flek.certImport.keychainError %lld".localizeWithFormat(Int(status))
                         errorShow = true
                     }
                     return
                 }
                 
                 guard let data = item as? Data else {
-                    errorInfo = "Failed to decode certificate data"
+                    errorInfo = "lc.flek.certImport.decodeFailed".loc
                     errorShow = true
                     return
                 }
@@ -1253,7 +1288,7 @@ struct LCSettingsView: View {
         }
         
         guard let url = URL(string: "\(storeScheme.lowercased())://certificate?callback_template=flekdeck%3A%2F%2Fcertificate%3Fcert%3D%24%28BASE64_CERT%29%26password%3D%24%28PASSWORD%29") else {
-            errorInfo = "Failed to initialize certificate import URL."
+            errorInfo = "lc.flek.certImport.urlFailed".loc
             errorShow = true
             return
         }
@@ -1315,5 +1350,21 @@ struct LCSettingsView: View {
                 
             }
         }
+    }
+}
+
+/// The red mark iOS puts on a Settings row that needs the user, as it
+/// badges General while an update waits. Where the row doesn't say what it
+/// is for, `reason` does, to VoiceOver.
+struct FlekAttentionMark: View {
+    var reason: String?
+
+    var body: some View {
+        Image(systemName: "exclamationmark.circle.fill")
+            .font(.system(size: 20))
+            .symbolRenderingMode(.palette)
+            .foregroundStyle(.white, .red)
+            .accessibilityLabel(reason ?? "")
+            .accessibilityHidden(reason == nil)
     }
 }

@@ -69,9 +69,15 @@ final class FlekLoopbackVPN: ObservableObject {
 
     /// Finds the configuration again: it is kept by iOS, not by the app.
     func refresh() async {
+        // A read that failed says nothing of whether there is one, and what
+        // was known is kept. Taken for none, it would have a launch ask for
+        // the setup again, and a guest's launch leave the VPN off.
+        guard let managers = try? await NETunnelProviderManager.loadAllFromPreferences() else {
+            return
+        }
         // An app is only ever given its own configurations, and FlekDeck has
         // the one.
-        adopt((try? await NETunnelProviderManager.loadAllFromPreferences())?.first)
+        adopt(managers.first)
     }
 
     /// Adds the configuration, which is when iOS asks the user to allow it.
@@ -95,7 +101,37 @@ final class FlekLoopbackVPN: ObservableObject {
     }
 
     /// Turns the VPN on and returns once it is up.
+    ///
+    /// A start that comes to nothing is made again, from the configuration as
+    /// iOS has it by then, up to three times in twelve seconds. With one start
+    /// only, a launch whose start did not come up said the VPN was not
+    /// connected, and the user had to turn it on on the JIT page, where it
+    /// then came up. Not on no network at all, where no start can come up and
+    /// the launch says so at once.
     func connect() async throws {
+        let deadline = Date().addingTimeInterval(12)
+        var tries = 0
+        while true {
+            tries += 1
+            do {
+                try await startTunnel(waitingUntil: min(deadline, Date().addingTimeInterval(5)))
+                return
+            } catch {
+                // The next one is given two seconds at least.
+                guard tries < 3, deadline.timeIntervalSinceNow > 3,
+                      await FlekBuiltInJIT.connection() != .offline else {
+                    throw error
+                }
+            }
+            // A moment for whatever stopped that start to clear.
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            await refresh()
+        }
+    }
+
+    /// One start: returns once the VPN is up, and throws where iOS refused
+    /// it, it came to nothing, or it is not up by `deadline`.
+    private func startTunnel(waitingUntil deadline: Date) async throws {
         guard let manager else {
             throw "lc.flek.jit.vpn.didNotStart".loc
         }
@@ -106,14 +142,34 @@ final class FlekLoopbackVPN: ObservableObject {
             try await manager.saveToPreferences()
             try await manager.loadFromPreferences()
         }
-        if manager.connection.status != .connected {
-            try manager.connection.startVPNTunnel()
-        }
-        // It is up within a second as a rule.
-        for _ in 0..<50 where manager.connection.status != .connected {
+        let connection = manager.connection
+        // A stop still under way, such as the one after the last launch's JIT
+        // came on, is let finish first, as a start asked for meanwhile may be
+        // dropped.
+        while connection.status == .disconnecting, Date() < deadline {
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        status = manager.connection.status
+        // One on its way, from an earlier try, may yet come up.
+        if ![.connected, .connecting, .reasserting].contains(connection.status) {
+            try connection.startVPNTunnel()
+        }
+        // It is up within a second as a rule.
+        var hasBeenConnecting = false
+        while Date() < deadline {
+            let current = connection.status
+            if current == .connected {
+                break
+            }
+            if current == .connecting || current == .reasserting {
+                hasBeenConnecting = true
+            } else if hasBeenConnecting {
+                // Back down: this start has failed, and waiting on it would
+                // not bring it up.
+                break
+            }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        status = connection.status
         guard status == .connected else {
             throw "lc.flek.jit.vpn.didNotStart".loc
         }

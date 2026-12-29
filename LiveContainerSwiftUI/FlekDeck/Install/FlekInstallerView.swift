@@ -28,6 +28,9 @@ extension Notification.Name {
     /// screen to open: it is what launches apps and has the browser. The
     /// object is the text as typed.
     static let flekOpenURL = Notification.Name("FlekOpenURL")
+    /// An installed app the Installer was asked to open, for the home screen to
+    /// open as a tap on its icon does. The object is the app's folder.
+    static let flekOpenInstalledApp = Notification.Name("FlekOpenInstalledApp")
 }
 
 struct FlekInstallerView: View {
@@ -37,8 +40,15 @@ struct FlekInstallerView: View {
 
     @EnvironmentObject private var sharedModel: SharedModel
     @ObservedObject private var installQueue = LCInstallQueue.shared
+    @ObservedObject private var appUpdates = FlekAppUpdates.shared
+    /// Watched for FlekDeck's own row.
+    @ObservedObject private var selfUpdate = FlekSelfUpdate.shared
     @StateObject private var viewModel = FlekstoreAppsListViewModel()
     @StateObject private var repoSearch = MultiRepoSearchModel()
+    /// Why an update couldn't start, while that is shown.
+    @State private var updateNotice: String?
+    /// The pop-up with FlekDeck's own update, from Update on its row.
+    @State private var showsSelfUpdate = false
 
     @State private var repos: [AppRepository] = []
     @State private var selectedRepoID: UUID?
@@ -58,6 +68,8 @@ struct FlekInstallerView: View {
     @State private var switchCount = 0
     @State private var switcherBarVisible = true
     @State private var barIsLandscape = false
+    /// Whether the page is beside another app, with its split handle under it.
+    @State private var splitHandleBelow = false
     /// Bumped to (re)center the selected repo in the pill after the sources
     /// sheet is dismissed, so the shift animation plays once it's visible.
     @State private var pillRecenterNonce = 0
@@ -98,6 +110,9 @@ struct FlekInstallerView: View {
     /// used to be here pushed the buttons off the bottom of the screen.
     private var bottomBarInset: CGFloat {
         if barOccupiesBottom { return 12 }
+        // Beside another app that inset is the page's split handle's, which takes the
+        // touches there: the controls stop above it.
+        if splitHandleBelow { return 0 }
         // Where there is a home-indicator inset, sink into it and leave a 2pt margin.
         // Where there isn't one there is nothing to sink into, so add a margin instead
         // of letting the controls sit flush against the screen edge.
@@ -152,6 +167,11 @@ struct FlekInstallerView: View {
     var body: some View {
         ZStack {
             Self.screenBG.ignoresSafeArea()
+                // Here rather than with the page's other sheets, whose chain
+                // of modifiers is long enough as it is.
+                .sheet(isPresented: $showsSelfUpdate) {
+                    FlekSelfUpdateSheet()
+                }
 
             // App list fills the whole area and scrolls *behind* the bars,
             // which float on top with transparent backgrounds.
@@ -236,6 +256,12 @@ struct FlekInstallerView: View {
                 updateSwitcherBarState()
             }
         }
+        // Put beside another app, or given the whole screen back.
+        .onReceive(NotificationCenter.default.publisher(for: .multitaskPageFrameChanged)) { _ in
+            withAnimation(.easeInOut(duration: 0.2)) {
+                updateSwitcherBarState()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
             // Same rule as the dock: face-up and face-down say nothing about how
             // the page is being read, so re-deriving the bar's layout from one
@@ -252,6 +278,8 @@ struct FlekInstallerView: View {
             updateSwitcherBarState()
         }
         .task {
+            // At most daily, as on opening FlekDeck.
+            appUpdates.checkIfDue()
             repoSearch.setup()
             repos = Self.loadRepos()
             if let repoURL = preselectRepoURL, let match = repos.first(where: { $0.sourceURL == repoURL }) {
@@ -288,6 +316,19 @@ struct FlekInstallerView: View {
             // This page was already open, so it was handed back to the front
             // rather than rebuilt — nothing else would pick the request up.
             Task { await openPendingDetail(afterPresentation: false) }
+        }
+        // FlekSt0re's rows say what version each app is at, which keeps the
+        // updates found current between checks, at no cost.
+        .onReceive(viewModel.$apps) { apps in
+            if viewModel.repository == .flekstore {
+                appUpdates.noteRows(apps)
+            }
+        }
+        .alert(updateNotice ?? "", isPresented: Binding(
+            get: { updateNotice != nil },
+            set: { if !$0 { updateNotice = nil } }
+        )) {
+            Button("lc.common.ok".loc, role: .cancel) {}
         }
         .sheet(isPresented: $showSources, onDismiss: {
             // AppRepository.id is a fresh UUID on every decode, so reloading
@@ -326,6 +367,13 @@ struct FlekInstallerView: View {
                 accent: Self.flekBlue,
                 onInstall: { overrides in
                     enqueueInstall(target.app, fromFlekstore: target.isFlekstore, overrides: overrides)
+                },
+                onInstalled: { state in
+                    act(on: state, row: target.app)
+                },
+                onInstallCopy: { overrides in
+                    enqueueInstall(target.app, fromFlekstore: target.isFlekstore,
+                                   overrides: overrides, asCopy: true)
                 }
             )
         }
@@ -789,8 +837,8 @@ struct FlekInstallerView: View {
     private var categoryBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                categoryPill("Updates", selected: viewModel.selectedCategoryID == nil) { viewModel.selectCategory(nil) }
-                categoryPill("Top", selected: viewModel.selectedCategoryID == "downloads") { viewModel.selectCategory("downloads") }
+                categoryPill("lc.flek.updates.title".loc, selected: viewModel.selectedCategoryID == nil) { viewModel.selectCategory(nil) }
+                categoryPill("lc.flek.category.top".loc, selected: viewModel.selectedCategoryID == "downloads") { viewModel.selectCategory("downloads") }
                 ForEach(viewModel.categories) { cat in
                     categoryPill(cat.name, selected: viewModel.selectedCategoryID == cat.id) { viewModel.selectCategory(cat.id) }
                 }
@@ -835,14 +883,41 @@ struct FlekInstallerView: View {
                 .transition(reduceMotion ? .opacity
                             : .opacity.combined(with: .scale(scale: 0.94)))
         } else {
+            let onFlekstore = viewModel.repository == .flekstore
+            let installed = onFlekstore ? appUpdates.installedByCatalogID(in: sharedModel) : [:]
             ScrollView {
                 LazyVStack(spacing: 8) {
+                    // Above FlekSt0re's own list, where nothing narrows it.
+                    if onFlekstore && viewModel.selectedCategoryID == nil {
+                        let updates = appUpdates.updates(in: sharedModel)
+                        if !updates.isEmpty {
+                            FlekUpdatesSection(
+                                updates: updates,
+                                accent: Self.flekBlue,
+                                onOpen: { update in
+                                    guard !sourceSwipeBlocksTaps else { return }
+                                    detailTarget = DetailTarget(app: catalogRow(for: update), isFlekstore: true)
+                                },
+                                onUpdate: { update in
+                                    guard !sourceSwipeBlocksTaps else { return }
+                                    Task { await startUpdates([update]) }
+                                },
+                                onUpdateAll: {
+                                    guard !sourceSwipeBlocksTaps else { return }
+                                    Task { await startUpdates(updates) }
+                                },
+                                onSkip: { update in appUpdates.skip(update) }
+                            )
+                            .padding(.bottom, 8)
+                        }
+                    }
                     ForEach(Array(viewModel.visibleApps.enumerated()), id: \.element.id) { index, app in
                         FlekInstallerRow(
                             app: app,
                             accent: Self.flekBlue,
                             installState: LCInstallQueue.shared.item(for: app.install_url)?.installState,
                             isCompleted: LCInstallQueue.shared.completedURLs.contains(app.install_url),
+                            installed: onFlekstore ? appUpdates.rowState(for: app, installed: installed) : nil,
                             onInstall: { guard !sourceSwipeBlocksTaps else { return }; install(app) },
                             onCancel: {
                                 guard !sourceSwipeBlocksTaps else { return }
@@ -852,6 +927,10 @@ struct FlekInstallerView: View {
                                 guard !sourceSwipeBlocksTaps else { return }
                                 detailTarget = DetailTarget(app: app,
                                                             isFlekstore: viewModel.repository == .flekstore)
+                            },
+                            onInstalled: { state in
+                                guard !sourceSwipeBlocksTaps else { return }
+                                act(on: state, row: app)
                             }
                         )
                         .rowEntrance(index: index - viewModel.appsBatchStart, batchStamp: viewModel.appsStamp)
@@ -947,6 +1026,11 @@ struct FlekInstallerView: View {
     private func refreshCatalog() async {
         let started = CACurrentMediaTime()
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+        // Pulling FlekSt0re's list down also asks about updates, then and
+        // there. Not waited on: the updates come in on their own.
+        if viewModel.repository == .flekstore {
+            Task { await appUpdates.check() }
+        }
         await viewModel.refreshCurrentRepository()
         let elapsed = CACurrentMediaTime() - started
         if elapsed < Self.minRefreshDuration {
@@ -973,7 +1057,7 @@ struct FlekInstallerView: View {
                     Image(systemName: FlekSymbol.appGrid)
                         .font(.system(size: 56, weight: .thin))
                         .foregroundStyle(Color(.systemGray3))
-                    Text("Nothing found")
+                    Text("lc.flek.installer.nothingFound".loc)
                         .font(.system(size: 20))
                         .foregroundStyle(Color(.label))
                     if let note = repoSearch.sourcesNote {
@@ -1023,12 +1107,16 @@ struct FlekInstallerView: View {
                             }
                             .rowEntrance(index: base + 1, batchStamp: repoSearch.sectionsStamp)
                         } else {
+                            let installed = repoSection.isFlekstore
+                                ? appUpdates.installedByCatalogID(in: sharedModel) : [:]
                             ForEach(Array(repoSection.apps.enumerated()), id: \.element.id) { index, app in
                                 FlekInstallerRow(
                                     app: app,
                                     accent: Self.flekBlue,
                                     installState: LCInstallQueue.shared.item(for: app.install_url)?.installState,
                                     isCompleted: LCInstallQueue.shared.completedURLs.contains(app.install_url),
+                                    installed: repoSection.isFlekstore
+                                        ? appUpdates.rowState(for: app, installed: installed) : nil,
                                     onInstall: { installSearchResult(app, fromFlekstore: repoSection.isFlekstore) },
                                     onCancel: {
                                         LCInstallQueue.shared.cancel(url: app.install_url)
@@ -1036,7 +1124,8 @@ struct FlekInstallerView: View {
                                     onOpen: {
                                         detailTarget = DetailTarget(app: app,
                                                                     isFlekstore: repoSection.isFlekstore)
-                                    }
+                                    },
+                                    onInstalled: { state in act(on: state, row: app) }
                                 )
                                 .rowEntrance(index: base + 1 + index, batchStamp: repoSearch.sectionsStamp)
                             }
@@ -1304,18 +1393,114 @@ struct FlekInstallerView: View {
         enqueueInstall(app, fromFlekstore: fromFlekstore)
     }
 
-    /// Queues the download + install and counts the FlekSt0re download.
+    /// Queues the download + install and counts the FlekSt0re download. A
+    /// FlekSt0re app is installed with its catalog entry, for its updates. A
+    /// copy goes beside an installed one, with an entry and updates of its own.
     private func enqueueInstall(_ app: FSAppModel, fromFlekstore: Bool,
-                                overrides: FlekInstallOverrides? = nil) {
+                                overrides: FlekInstallOverrides? = nil, asCopy: Bool = false) {
         LCInstallQueue.shared.enqueue(
             url: app.install_url,
             name: overrides?.displayName ?? app.app_name,
             iconURL: app.app_icon,
-            overrides: overrides
+            overrides: overrides,
+            catalog: fromFlekstore ? FlekCatalogRef(flekstoreRow: app) : nil,
+            isCopy: asCopy,
+            bundleID: app.app_bundle_id
         )
         if fromFlekstore {
             FlekstoreAppsListViewModel.recordDownload(appId: app.app_id)
         }
+    }
+
+    // MARK: Updates
+
+    /// What Update or Open on an installed app's row or page does. Update is
+    /// for every copy FlekSt0re installed that is behind the row; Open opens
+    /// the first copy.
+    private func act(on state: FlekAppUpdates.RowState, row: FSAppModel) {
+        switch state {
+        case .open(let app):
+            openInstalled(app)
+        case .update:
+            Task {
+                if let problem = await appUpdates.startUpdates(toRow: row, in: sharedModel) {
+                    report(problem.result, for: problem.app)
+                }
+            }
+        case .flekDeck(let hasUpdate):
+            showsSelfUpdate = hasUpdate
+        }
+    }
+
+    /// Starts the updates one after another, and says why where one can't
+    /// start: the first app found open, else that a release wasn't found.
+    @MainActor
+    private func startUpdates(_ updates: [FlekAppUpdates.Update]) async {
+        var firstOpen: LCAppModel?
+        var firstMissing: LCAppModel?
+        for update in updates {
+            switch await appUpdates.startUpdate(update) {
+            case .started:
+                break
+            case .appIsOpen:
+                firstOpen = firstOpen ?? update.app
+            case .notFound:
+                firstMissing = firstMissing ?? update.app
+            }
+        }
+        if let firstOpen {
+            report(.appIsOpen, for: firstOpen)
+        } else if let firstMissing {
+            report(.notFound, for: firstMissing)
+        }
+    }
+
+    private func report(_ result: FlekAppUpdates.UpdateStart, for app: LCAppModel) {
+        switch result {
+        case .started:
+            break
+        case .appIsOpen:
+            updateNotice = String(format: "lc.flek.updates.closeFirst %@".loc, app.appInfo.displayName() ?? "")
+        case .notFound:
+            updateNotice = "lc.flek.updates.notFound".loc
+        }
+    }
+
+    /// Hands the app to the home screen to open. Where this Installer is a
+    /// window, the app opens in one of its own over it, and the Installer
+    /// stays. The full-screen one, where there are no windows, closes.
+    private func openInstalled(_ app: LCAppModel) {
+        guard let folder = app.appInfo.relativeBundlePath else { return }
+        // An app's page covers every window, the app's too: it goes first.
+        let fromPage = detailTarget != nil
+        detailTarget = nil
+        guard isWindow else {
+            NotificationCenter.default.post(name: .flekOpenInstalledApp, object: folder)
+            onClose()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (fromPage ? 0.35 : 0)) {
+            NotificationCenter.default.post(name: .flekOpenInstalledApp, object: folder)
+        }
+    }
+
+    /// Whether this Installer is a window beside the apps' own, rather than the
+    /// full-screen page FlekDeck shows where there are no windows.
+    private var isWindow: Bool {
+        guard #available(iOS 16.0, *) else { return false }
+        return MultitaskDockManager.shared.apps.contains { $0.appUUID == "internal-installer" }
+    }
+
+    /// A catalog row for an update's app, to open its page from: what the
+    /// catalog last said about it.
+    private func catalogRow(for update: FlekAppUpdates.Update) -> FSAppModel {
+        let release = update.release
+        let link = release.link
+            ?? release.fileName.flatMap { FlekAppUpdates.link(toFile: $0, besideLink: update.record.installURL) }
+            ?? update.record.installURL
+        return FSAppModel(app_id: update.record.appID, app_icon: release.icon, app_name: release.name,
+                          app_version: release.version, app_short_description: "", app_isAdult: 0,
+                          install_url: link)
     }
 
     private func switchTo(_ repo: AppRepository) async {
@@ -1364,6 +1549,7 @@ struct FlekInstallerView: View {
             // keeps the safe default (true → 12pt padding) during setup.
             guard mgr.isVisible else { return }
             switcherBarVisible = mgr.isSwitcherBarVisible
+            splitHandleBelow = mgr.splitHandleRoom(forAppUUID: "internal-installer") > 0
         }
     }
 
@@ -1485,17 +1671,26 @@ private struct FlekRowEntrance: ViewModifier {
 private struct FlekSourceSwipeGesture: ViewModifier {
     var isEnabled: Bool
     var onBegan: () -> Void
-    /// How far the finger has gone sideways since the swipe started.
+    /// How far the finger has gone sideways since the swipe started, towards
+    /// the trailing edge: right, or left where the language reads that way.
     var onChanged: (CGFloat) -> Void
     /// How far it went, and its speed, in points a second, as it lifted.
     var onEnded: (CGFloat, _ velocity: CGFloat) -> Void
 
+    @Environment(\.layoutDirection) private var layoutDirection
     @State private var drag = FlekSourceSwipeDrag()
+
+    /// A finger's movement is told in the screen's terms, and an offset is
+    /// given in the layout's, which a right-to-left language mirrors.
+    private var trailing: CGFloat { layoutDirection == .rightToLeft ? -1 : 1 }
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.gesture(FlekSourceSwipeRecognizer(isEnabled: isEnabled, onBegan: onBegan,
-                                                      onChanged: onChanged, onEnded: onEnded))
+            let trailing = trailing
+            content.gesture(FlekSourceSwipeRecognizer(
+                isEnabled: isEnabled, onBegan: onBegan,
+                onChanged: { onChanged($0 * trailing) },
+                onEnded: { onEnded($0 * trailing, $1 * trailing) }))
         } else {
             content.simultaneousGesture(dragGesture, including: isEnabled ? .all : .subviews)
         }
@@ -1524,7 +1719,7 @@ private struct FlekSourceSwipeGesture: ViewModifier {
                     }
                 }
                 drag.sample = (translation, value.time)
-                onChanged(translation)
+                onChanged(translation * trailing)
             }
             .onEnded { value in
                 defer { drag.isSideways = nil }
@@ -1535,8 +1730,8 @@ private struct FlekSourceSwipeGesture: ViewModifier {
                 // A flick too quick to be sampled shows in where SwiftUI expects
                 // the drag to have carried on to.
                 let carriedOn = value.predictedEndTranslation.width - value.translation.width
-                if abs(speed) < 450 && abs(carriedOn) > 120 { speed = carriedOn * 4 }
-                onEnded(value.translation.width - drag.origin, speed)
+                if !resting && abs(speed) < 450 && abs(carriedOn) > 120 { speed = carriedOn * 4 }
+                onEnded((value.translation.width - drag.origin) * trailing, speed * trailing)
             }
     }
 }
@@ -1580,13 +1775,18 @@ private struct FlekSourceSwipeRecognizer: UIGestureRecognizerRepresentable {
             // Measured from where it set off, so the page starts from where it
             // stood rather than jumping the distance it took to tell.
             context.coordinator.origin = translation
+            context.coordinator.movedAt = CACurrentMediaTime()
             onBegan()
             onChanged(0)
         case .changed:
+            context.coordinator.movedAt = CACurrentMediaTime()
             onChanged(translation - context.coordinator.origin)
         case .ended:
-            onEnded(translation - context.coordinator.origin,
-                    context.converter.velocity(in: .global)?.x ?? 0)
+            // A finger that came to rest before lifting has no speed left, but
+            // the recognizer still tells the one it last moved at.
+            let isResting = CACurrentMediaTime() - context.coordinator.movedAt > 0.08
+            let velocity = context.converter.velocity(in: .global)?.x ?? 0
+            onEnded(translation - context.coordinator.origin, isResting ? 0 : velocity)
         case .cancelled, .failed:
             onEnded(translation - context.coordinator.origin, 0)
         default:
@@ -1596,12 +1796,19 @@ private struct FlekSourceSwipeRecognizer: UIGestureRecognizerRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var origin: CGFloat = 0
+        /// When the finger last moved.
+        var movedAt: TimeInterval = 0
 
         /// Sideways only. A drag that sets off any other way fails the pan at
         /// once and is the list's alone.
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
-            let movement = pan.translation(in: pan.view)
+            var movement = pan.translation(in: pan.view)
+            // Counted from the distance it takes to begin: right at that
+            // distance there is none yet, only where the finger is heading.
+            if movement == .zero {
+                movement = pan.velocity(in: pan.view)
+            }
             return abs(movement.x) > abs(movement.y) * 1.2
         }
     }
@@ -1837,23 +2044,40 @@ struct FlekInstallerRow: View {
     let accent: Color
     var installState: FlekInstallState? = nil
     var isCompleted: Bool = false
+    /// Where FlekSt0re installed this app already: the row offers to update
+    /// or open it instead of installing it again. FlekDeck's own row has its
+    /// update, or a mark that it is here.
+    var installed: FlekAppUpdates.RowState? = nil
     var onInstall: () -> Void
     var onCancel: () -> Void = {}
     /// Opens the detail sheet. Rows with no page to show leave this unset and
     /// stay inert, rather than offering a tap that goes nowhere.
     var onOpen: (() -> Void)? = nil
+    /// Update or Open, by `installed`.
+    var onInstalled: (FlekAppUpdates.RowState) -> Void = { _ in }
 
     @State private var showCheckmark = false
 
     /// Which trailing control the row is showing. Used as the animation key so
     /// install → cancel → done reads as one control changing, not three views
     /// cutting in and out.
-    private enum TrailingControl: Equatable { case install, cancel, done }
+    private enum TrailingControl: Equatable { case install, cancel, done, update, open, current }
 
     private var trailingControl: TrailingControl {
         if installState != nil { return .cancel }
-        return showCheckmark ? .done : .install
+        if showCheckmark { return .done }
+        switch installed {
+        case .update?, .flekDeck(hasUpdate: true)?: return .update
+        case .open?: return .open
+        case .flekDeck?: return .current
+        case nil: return .install
+        }
     }
+
+    /// Update and Open are words in a capsule, which needs more room than the
+    /// glyphs. Kept for the row's whole life, so the text beside it holds still
+    /// while the control changes.
+    private var trailingWidth: CGFloat { installed == nil || installed?.isCurrentFlekDeck == true ? 32 : FlekWordPill.width }
 
     private var controlTransition: AnyTransition {
         .opacity.combined(with: .scale(scale: 0.7))
@@ -1907,7 +2131,7 @@ struct FlekInstallerRow: View {
 
             // Room for the trailing control, which is overlaid on top.
             Spacer(minLength: 8)
-            Color.clear.frame(width: 32, height: 32)
+            Color.clear.frame(width: trailingWidth, height: 32)
         }
         .padding(.leading, 8).padding(.trailing, 14).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color(.secondarySystemGroupedBackground)))
@@ -1936,11 +2160,38 @@ struct FlekInstallerRow: View {
                 }
                 .buttonStyle(.plain)
                 .transition(controlTransition)
+            case .current:
+                // The glyph's own size and place, with nothing to tap.
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(Color(.tertiaryLabel))
+                    .accessibilityLabel("lc.flek.installed".loc)
+                    .transition(controlTransition)
+            case .update, .open:
+                // A word rather than a glyph, as the App Store has it: filled
+                // for an update, quiet for opening.
+                let isUpdate = trailingControl == .update
+                Button {
+                    if let installed { onInstalled(installed) }
+                } label: {
+                    Text((isUpdate ? "lc.flek.updates.update" : "lc.flek.updates.open").loc)
+                        .textCase(.uppercase)
+                        .font(FlekWordPill.font)
+                        .lineLimit(1)
+                        .minimumScaleFactor(FlekWordPill.minimumScale)
+                        .foregroundStyle(isUpdate ? Color.white : accent)
+                        .padding(.horizontal, FlekWordPill.padding)
+                        .frame(width: FlekWordPill.width, height: FlekWordPill.height)
+                        .background(Capsule().fill(isUpdate ? accent : Color(.tertiarySystemFill)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .transition(controlTransition)
             }
         }
-        // Fixed slot: the three controls aren't the same size, and letting
-        // the row re-measure would shuffle the text beside it on every swap.
-        .frame(width: 32, height: 32)
+        // Fixed slot: the controls aren't the same size, and letting the row
+        // re-measure would shuffle the text beside it on every swap.
+        .frame(width: trailingWidth, height: 32, alignment: .trailing)
         .animation(.spring(response: 0.34, dampingFraction: 0.72), value: trailingControl)
     }
 }
@@ -2092,4 +2343,33 @@ struct FlekRemoteIcon: View {
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
+}
+
+/// The Update / Open capsule beside an app in a list, as the App Store draws it.
+///
+/// English fits 64pt. Other languages' words run longer — "METTRE À JOUR",
+/// "AKTUALISIEREN", "MEGNYITÁS" — and a 64pt capsule shrank them past reading or
+/// cut them off. The capsule takes the width of the longer of its two words in
+/// the current language instead, the same in every row so the rows line up, up
+/// to 96pt; past that the word shrinks a little.
+enum FlekWordPill {
+    static let height: CGFloat = 28
+    static let padding: CGFloat = 6
+    static let minimumScale: CGFloat = 0.75
+    static let font = Font.system(size: 13, weight: .semibold)
+
+    static var width: CGFloat {
+        let words = ["lc.flek.updates.update".loc, "lc.flek.updates.open".loc]
+        if let cached, cached.words == words { return cached.width }
+        let font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        let widest = words
+            .map { ceil(($0.localizedUppercase as NSString).size(withAttributes: [.font: font]).width) }
+            .max() ?? 0
+        let width = min(96, max(64, widest + padding * 2))
+        cached = (words, width)
+        return width
+    }
+
+    /// Measured once per language: every row asks on every redraw.
+    private static var cached: (words: [String], width: CGFloat)?
 }

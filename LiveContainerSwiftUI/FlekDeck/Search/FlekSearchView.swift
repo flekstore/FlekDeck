@@ -19,7 +19,15 @@ struct FlekSearchView: View {
     /// Long-press menu for an installed result — the springboard's own app menu, so
     /// a result offers the same actions as an icon on the home screen.
     var contextMenu: (LCAppModel) -> AnyView = { _ in AnyView(EmptyView()) }
-    var onInstallStoreApp: (FSAppModel) -> Void = { _ in }
+    /// Installs a source's result; true where the source is FlekSt0re.
+    var onInstallStoreApp: (FSAppModel, Bool) -> Void = { _, _ in }
+    /// The apps FlekSt0re installed, by catalog ID, so its results for them
+    /// offer Update or Open rather than another install.
+    var installedFromCatalog: [Int: FlekAppUpdates.Installed] = [:]
+    /// Updates an installed app to the release a FlekSt0re result shows.
+    var onUpdateStoreApp: (LCAppModel, FSAppModel) -> Void = { _, _ in }
+    /// Shows FlekDeck's own update, from its result.
+    var onUpdateFlekDeck: () -> Void = {}
     /// Opens a result's page in the installer, on the source it came from.
     var onOpenStoreApp: (FlekInstallerView.DetailRequest) -> Void = { _ in }
     var onOpenRepo: (String) -> Void = { _ in }
@@ -30,6 +38,8 @@ struct FlekSearchView: View {
     @FocusState private var fieldFocused: Bool
     @State private var bottomBarHeight: CGFloat = 66   // measured at runtime; sensible fallback
     @StateObject private var repoSearch = MultiRepoSearchModel()
+    /// Watched for FlekDeck's own result.
+    @ObservedObject private var selfUpdate = FlekSelfUpdate.shared
     @Environment(\.colorScheme) private var colorScheme
 
     private var results: [LCAppModel] {
@@ -91,7 +101,7 @@ struct FlekSearchView: View {
                 Image(systemName: FlekSymbol.appGrid)
                     .font(.system(size: 75, weight: .thin))
                     .foregroundStyle(Color.white.opacity(0.6))
-                Text("Nothing found")
+                Text("lc.flek.installer.nothingFound".loc)
                     .font(.system(size: 20))
                     .foregroundStyle(Color.white)
                 if let note = repoSearch.sourcesNote {
@@ -126,8 +136,12 @@ struct FlekSearchView: View {
                                     .frame(height: 74)
                             } else {
                                 ForEach(repoSection.apps) { app in
+                                    let installed = repoSection.isFlekstore
+                                        ? FlekAppUpdates.shared.rowState(for: app, installed: installedFromCatalog)
+                                        : nil
                                     FlekStoreSearchResultRow(
                                         app: app,
+                                        installed: installed,
                                         onOpen: {
                                             onOpenStoreApp(.init(repoURL: repoSection.id,
                                                                  app: app,
@@ -135,10 +149,19 @@ struct FlekSearchView: View {
                                             close()
                                         },
                                         onInstall: {
-                                            if repoSection.isFlekstore {
-                                                FlekstoreAppsListViewModel.recordDownload(appId: app.app_id)
+                                            switch installed {
+                                            case .open(let installedApp)?:
+                                                onSelect(installedApp)
+                                            case .update(let installedApp)?:
+                                                onUpdateStoreApp(installedApp, app)
+                                            case .flekDeck?:
+                                                onUpdateFlekDeck()
+                                            case nil:
+                                                if repoSection.isFlekstore {
+                                                    FlekstoreAppsListViewModel.recordDownload(appId: app.app_id)
+                                                }
+                                                onInstallStoreApp(app, repoSection.isFlekstore)
                                             }
-                                            onInstallStoreApp(app)
                                             close()
                                         }
                                     )
@@ -850,27 +873,55 @@ private struct FlekSearchRowPressStyle: ButtonStyle {
 /// installs without the detour.
 private struct FlekStoreSearchResultRow: View {
     let app: FSAppModel
+    /// Where FlekSt0re installed this app: the button updates or opens it.
+    /// FlekDeck's own has its update, or a mark that it is here.
+    var installed: FlekAppUpdates.RowState? = nil
     var onOpen: () -> Void
+    /// Installs, updates or opens, by `installed`.
     var onInstall: () -> Void
+
+    private var isCurrentFlekDeck: Bool { installed?.isCurrentFlekDeck == true }
 
     var body: some View {
         Button(action: onOpen) {
-            FlekStoreSearchRow(app: app)
+            FlekStoreSearchRow(app: app, trailingWidth: installed == nil || isCurrentFlekDeck ? 44 : FlekWordPill.width + 6)
         }
         // The row leads somewhere, so it answers a press — otherwise the only
         // part of it that visibly reacts is the download button beside it.
         .buttonStyle(FlekSearchRowPressStyle())
         .overlay(alignment: .trailing) {
             Button(action: onInstall) {
-                Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 24))
-                    .foregroundStyle(Color.white)
-                    // A full-size target around a 24pt glyph, so the button can
-                    // be hit without opening the page instead.
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                if isCurrentFlekDeck {
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 24))
+                        .foregroundStyle(Color.white.opacity(0.5))
+                        .frame(width: 44, height: 44)
+                        .accessibilityLabel("lc.flek.installed".loc)
+                } else if let installed {
+                    // A word rather than a glyph, as the App Store has it.
+                    Text((installed.isUpdate ? "lc.flek.updates.update" : "lc.flek.updates.open").loc)
+                        .textCase(.uppercase)
+                        .font(FlekWordPill.font)
+                        .lineLimit(1)
+                        .minimumScaleFactor(FlekWordPill.minimumScale)
+                        .foregroundStyle(installed.isUpdate ? Color.black : Color.white)
+                        .padding(.horizontal, FlekWordPill.padding)
+                        .frame(width: FlekWordPill.width, height: FlekWordPill.height)
+                        .background(Capsule().fill(installed.isUpdate ? Color.white : Color.white.opacity(0.2)))
+                        .frame(height: 44)
+                        .contentShape(Rectangle())
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 24))
+                        .foregroundStyle(Color.white)
+                        // A full-size target around a 24pt glyph, so the button can
+                        // be hit without opening the page instead.
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
             }
             .buttonStyle(.plain)
+            .disabled(isCurrentFlekDeck)
             .padding(.trailing, 6)
         }
     }
@@ -878,6 +929,8 @@ private struct FlekStoreSearchResultRow: View {
 
 private struct FlekStoreSearchRow: View {
     let app: FSAppModel
+    /// Room for the button overlaid on the row's end.
+    var trailingWidth: CGFloat = 44
 
     var body: some View {
         HStack(spacing: 12) {
@@ -895,7 +948,7 @@ private struct FlekStoreSearchRow: View {
             }
             Spacer(minLength: 4)
             // Room for the download button, which is overlaid on top of the row.
-            Color.clear.frame(width: 44, height: 44)
+            Color.clear.frame(width: trailingWidth, height: 44)
         }
         .padding(.horizontal, 6)
         .frame(height: 74)

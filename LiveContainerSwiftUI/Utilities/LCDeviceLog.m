@@ -6,9 +6,12 @@
 //
 //  The log is the syslog relay a computer reads with idevicesyslog. Since iOS
 //  17 it is offered over RemoteXPC, so the way to it is the one StikJIT takes
-//  to the debug service: the device's service directory at 10.7.0.1:49152,
-//  which the VPN leads back to the device, a tunnel opened there with the
-//  pairing file, and the relay reached through the tunnel.
+//  to the debug service: the device's pairing service at 10.7.0.1, which the
+//  VPN leads back to the device, a tunnel opened there with the pairing file,
+//  and the relay reached through the tunnel. The pairing service speaks
+//  RemotePairing's own framing, not RemoteXPC (it is what the device
+//  advertises as _remotepairing._tcp), and its port is wherever the app last
+//  found it (FlekJITPort).
 //
 //  StikJIT keeps idevice to itself, so the functions are taken from
 //  IdevicePairing.dylib, which is built from the same library — see
@@ -16,6 +19,7 @@
 //
 
 #import "LCDeviceLog.h"
+#import "../../LiveContainer/LCSharedUtils.h"
 #import <dlfcn.h>
 #import <netinet/in.h>
 #import <arpa/inet.h>
@@ -38,7 +42,7 @@ typedef struct SyslogRelayClientHandle SyslogRelayClientHandle;
 
 static LCIdeviceError *(*rp_pairing_file_read)(const char *path, RpPairingFileHandle **out);
 static void (*rp_pairing_file_free)(RpPairingFileHandle *handle);
-static LCIdeviceError *(*tunnel_create_remotexpc)(const struct sockaddr *addr, socklen_t addr_len, const char *hostname,
+static LCIdeviceError *(*tunnel_create_rppairing)(const struct sockaddr *addr, socklen_t addr_len, const char *hostname,
                                                   RpPairingFileHandle *pairing_file,
                                                   const char *(*pin_callback)(void *context), void *pin_context,
                                                   AdapterHandle **out_adapter, RsdHandshakeHandle **out_handshake);
@@ -63,7 +67,7 @@ static BOOL LCLoadLogLibrary(void) {
         }
         rp_pairing_file_read = dlsym(library, "rp_pairing_file_read");
         rp_pairing_file_free = dlsym(library, "rp_pairing_file_free");
-        tunnel_create_remotexpc = dlsym(library, "tunnel_create_remotexpc");
+        tunnel_create_rppairing = dlsym(library, "tunnel_create_rppairing");
         adapter_free = dlsym(library, "adapter_free");
         rsd_handshake_free = dlsym(library, "rsd_handshake_free");
         syslog_relay_connect_rsd = dlsym(library, "syslog_relay_connect_rsd");
@@ -72,7 +76,7 @@ static BOOL LCLoadLogLibrary(void) {
         idevice_error_free = dlsym(library, "idevice_error_free");
         idevice_string_free = dlsym(library, "idevice_string_free");
         // A dylib from before the log was added has the pairing functions only.
-        loaded = rp_pairing_file_read && rp_pairing_file_free && tunnel_create_remotexpc &&
+        loaded = rp_pairing_file_read && rp_pairing_file_free && tunnel_create_rppairing &&
             adapter_free && rsd_handshake_free && syslog_relay_connect_rsd && syslog_relay_next &&
             syslog_relay_client_free && idevice_error_free && idevice_string_free;
     });
@@ -184,16 +188,21 @@ static const NSUInteger LCDeviceLogLineLimit = 20000;
         return;
     }
 
-    // Where the VPN leads back to the device, as StikJIT's configuration has it.
+    // Where the VPN leads back to the device, as StikJIT's configuration has
+    // it, on the port the pairing service was last found on.
+    NSInteger port = [[[NSUserDefaults alloc] initWithSuiteName:[LCSharedUtils appGroupID]] integerForKey:@"LCBuiltInJITPort"];
+    if(port < 1 || port > 65535) {
+        port = 49152;
+    }
     struct sockaddr_in address = {0};
     address.sin_len = sizeof(address);
     address.sin_family = AF_INET;
-    address.sin_port = htons(49152);
+    address.sin_port = htons((uint16_t)port);
     inet_pton(AF_INET, "10.7.0.1", &address.sin_addr);
 
     AdapterHandle *adapter = NULL;
     RsdHandshakeHandle *handshake = NULL;
-    error = tunnel_create_remotexpc((const struct sockaddr *)&address, sizeof(address), "FlekDeck",
+    error = tunnel_create_rppairing((const struct sockaddr *)&address, sizeof(address), "FlekDeck",
                                     pairingFile, NULL, NULL, &adapter, &handshake);
     if(error) {
         rp_pairing_file_free(pairingFile);

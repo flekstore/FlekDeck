@@ -116,7 +116,7 @@ final class FlekJITReport: @unchecked Sendable {
     /// signing check, the debug server, the VPN, and FlekDeck itself. Lower
     /// case.
     private static let keptProcesses: Set<String> = [
-        "lockdownd", "remoted", "remotepairingd", "remotepairingdatavaultd",
+        "lockdownd", "remoted", "remotepairingd", "remotepairingdeviced", "remotepairingdatavaultd",
         "mobile_storage_proxy", "mobilestoragemounter", "storagekitd", "mobileactivationd",
         "amfid", "debugserver", "installd",
         "nesessionmanager", "neagent", "nehelper",
@@ -188,6 +188,7 @@ final class FlekJITReport: @unchecked Sendable {
             ("Pairing file", Self.pairingFileSummary),
             ("VPN", vpn),
             ("Network", Self.networkSummary),
+            ("Pairing service port", "\(FlekJITPort.known)"),
         ]
         rows.append(("Disk image cache", Self.diskImageSummary))
         return rows

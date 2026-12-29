@@ -23,7 +23,7 @@ struct AgeConfirmationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Toggle("Disable Filtering", isOn: Binding(
+            Toggle("lc.flek.content.disableFiltering".loc, isOn: Binding(
                 get: { isAdult },
                 set: { newValue in
                     if newValue {
@@ -37,11 +37,11 @@ struct AgeConfirmationView: View {
             ))
 
             if showYearPicker {
-                Text("Please confirm you are an adult by selecting your birth year below.")
+                Text("lc.flek.content.confirmAge".loc)
                     .multilineTextAlignment(.center)
                     .padding()
 
-                Picker("Select your birth year", selection: $selectedYear) {
+                Picker("lc.flek.content.birthYear".loc, selection: $selectedYear) {
                     ForEach(years, id: \.self) { year in
                         Text("\(year)").tag(year)
                     }
@@ -49,14 +49,14 @@ struct AgeConfirmationView: View {
                 .pickerStyle(WheelPickerStyle())
                 .clipped()
 
-                Button("Confirm") {
+                Button("lc.flek.content.confirm".loc) {
                     let age = currentYear - selectedYear
                     if age >= 18 {
                         isAdult = true
                         showYearPicker = false
                     } else {
                         isAdult = false
-                        alertMessage = "You must be 18 or older to enable this option."
+                        alertMessage = "lc.flek.content.tooYoung".loc
                         showAlert = true
                     }
                 }
@@ -66,7 +66,7 @@ struct AgeConfirmationView: View {
         }
         .padding()
         .alert(alertMessage, isPresented: $showAlert) {
-            Button("OK", role: .cancel) {}
+            Button("lc.common.ok".loc, role: .cancel) {}
         }
     }
 }

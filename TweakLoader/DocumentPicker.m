@@ -5,11 +5,30 @@
 #import "../LiveContainer/FoundationPrivate.h"
 
 BOOL fixFilePicker;
+static void (*originalSetHostIdentifier)(id self, SEL _cmd, NSString *hostIdentifier);
+
+// Whether Fix File Picker is on for this app, by the same rule as
+// -[LCAppInfo fixFilePickerNew]: the choice made in the app's settings, else on,
+// except for an app that uses the legacy fix, which keeps that one alone. The older
+// fixFilePickerNew key only counts when YES: every app updated while this fix was
+// off by default had NO written into it.
+static BOOL LCFixFilePickerEnabled(NSDictionary *appInfo) {
+    id choice = appInfo[@"fixFilePickerChoice"];
+    if (choice) {
+        return [choice boolValue];
+    }
+    if ([appInfo[@"fixFilePickerNew"] boolValue]) {
+        return YES;
+    }
+    return ![appInfo[@"doSymlinkInbox"] boolValue];
+}
+
 __attribute__((constructor))
 static void NSFMGuestHooksInit() {
     if(!NSUserDefaults.lcGuestAppId) return;
-    fixFilePicker = [NSUserDefaults.guestAppInfo[@"doSymlinkInbox"] boolValue];
-    
+    NSDictionary *appInfo = NSUserDefaults.guestAppInfo;
+    fixFilePicker = [appInfo[@"doSymlinkInbox"] boolValue];
+
     swizzle(UIDocumentPickerViewController.class, @selector(initForOpeningContentTypes:asCopy:), @selector(hook_initForOpeningContentTypes:asCopy:));
     swizzle(UIDocumentPickerViewController.class, @selector(initWithDocumentTypes:inMode:), @selector(hook_initWithDocumentTypes:inMode:));
     swizzle(UIDocumentBrowserViewController.class, @selector(initForOpeningContentTypes:), @selector(hook_initForOpeningContentTypes));
@@ -18,8 +37,12 @@ static void NSFMGuestHooksInit() {
         swizzle(NSURL.class, @selector(startAccessingSecurityScopedResource), @selector(hook_startAccessingSecurityScopedResource));
         swizzle(UIDocumentPickerViewController.class, @selector(setAllowsMultipleSelection:), @selector(hook_setAllowsMultipleSelection:));
     }
-    if ([NSUserDefaults.guestAppInfo[@"fixFilePickerNew"] boolValue] || NSUserDefaults.isSideStore) {
-        swizzle(DOCConfiguration.class, @selector(setHostIdentifier:), @selector(hook_setHostIdentifier:));
+    // Not swapped like the others, see hook_setHostIdentifier:. The original is kept
+    // with the fix off as well, because an app can still put the hook in place itself.
+    Method hostIdentifierSetter = class_getInstanceMethod(DOCConfiguration.class, @selector(setHostIdentifier:));
+    originalSetHostIdentifier = (void (*)(id, SEL, NSString *))method_getImplementation(hostIdentifierSetter);
+    if (LCFixFilePickerEnabled(appInfo) || NSUserDefaults.isSideStore) {
+        method_setImplementation(hostIdentifierSetter, class_getMethodImplementation(DOCConfiguration.class, @selector(hook_setHostIdentifier:)));
     }
 
 }
@@ -100,28 +123,49 @@ static void NSFMGuestHooksInit() {
 @end
 
 
+// The app ID this process is signed with: its application-identifier entitlement
+// without the team prefix. nil when the signature has none (simulator and some ad hoc
+// signings) or only a wildcard.
+static NSString *LCSignedApplicationIdentifier(void) {
+    static NSString *identifier;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *task = SecTaskCreateFromSelf(NULL);
+        if (!task) {
+            return;
+        }
+        CFErrorRef error = NULL;
+        id value = CFBridgingRelease(SecTaskCopyValueForEntitlement(task, CFSTR("application-identifier"), &error));
+        CFRelease(task);
+        if (error) {
+            NSLog(@"Error fetching entitlement: %@", error);
+            CFRelease(error);
+        }
+        if (![value isKindOfClass:NSString.class]) {
+            return;
+        }
+        NSString *entitlement = value;
+        NSRange dotRange = [entitlement rangeOfString:@"."];
+        NSString *appID = dotRange.location == NSNotFound ? entitlement : [entitlement substringFromIndex:dotRange.location + 1];
+        if (appID.length > 0 && ![appID containsString:@"*"]) {
+            identifier = appID;
+        }
+    });
+    return identifier;
+}
+
 @implementation DOCConfiguration(LiveContainerHook)
 
-- (void)hook_setHostIdentifier:(NSString *)ignored {
-    CFErrorRef error = NULL;
-    void* taskSelf = SecTaskCreateFromSelf(NULL);
-    CFTypeRef value = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("application-identifier"), &error);
-    CFRelease(taskSelf);
-    if (value) {
-        NSString *entStr = (__bridge NSString *)value;
-        CFRelease(value);
-        NSRange dotRange = [entStr rangeOfString:@"."];
-        if (dotRange.location != NSNotFound) {
-               NSString *result = [entStr substringFromIndex:dotRange.location + 1];
-            [self hook_setHostIdentifier:result];
-        } else {
-            [self hook_setHostIdentifier:entStr];
-        }
-    } else if (error) {
-        NSLog(@"Error fetching entitlement: %@", error);
-        CFRelease(error);
-        [self hook_setHostIdentifier:ignored];
-    }
+// The picker hands what the user chose to the app named here. UIKit names the bundle
+// ID the guest sees, which is not the app this process runs as, so picks that open a
+// file in place (folders, large files) fail and Done does nothing. Name the signed app
+// instead, or keep UIKit's name when the signature gives none.
+//
+// MeloNX finds this method by its name and swaps it with setHostIdentifier: by itself.
+// If the two were swapped here already, that would undo the fix. So the name has to
+// stay, and with the fix on both methods do the same, which leaves nothing to undo.
+- (void)hook_setHostIdentifier:(NSString *)hostIdentifier {
+    originalSetHostIdentifier(self, @selector(setHostIdentifier:), LCSignedApplicationIdentifier() ?: hostIdentifier);
 }
 
 @end

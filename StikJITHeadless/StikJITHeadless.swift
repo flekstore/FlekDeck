@@ -9,7 +9,9 @@ import Foundation
 import StikJIT
 
 @objc(StikJITWrapper) public class StikJITWrapper: NSObject {
-    @objc public static func enableJIT(with pid: Int32, timeout: TimeInterval, pairingFile: URL, ddiPath: URL, scriptJs: String?) -> String {
+    /// `port` is where the device's pairing service is, as the app last found
+    /// it (FlekJITPort); one out of range stands for StikJIT's default, 49152.
+    @objc public static func enableJIT(with pid: Int32, timeout: TimeInterval, port: Int, pairingFile: URL, ddiPath: URL, scriptJs: String?) -> String {
         let ddiPaths = DDIPaths.default(in: ddiPath)
         var script = StikJIT.Script.universal
         if let scriptJs {
@@ -27,7 +29,10 @@ import StikJIT
         }
         
         do {
-            let config = StikJIT.Configuration(connectionTimeout: timeout)
+            var config = StikJIT.Configuration(connectionTimeout: timeout)
+            if (1...65535).contains(port) {
+                config.rsdPort = UInt16(port)
+            }
             try StikJIT.enableJIT(targetPID: pid, pairingFile: pairingFile, ddiPaths: ddiPaths,
                                   configuration: config, script: script, forceScript: false, progress: { progress in
                 print(progress)

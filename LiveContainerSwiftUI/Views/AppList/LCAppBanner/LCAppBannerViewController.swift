@@ -147,7 +147,7 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
                     self?.refreshView()
                 }
             }
-            menuChildren.append(UIMenu(title: "Containers", options: .displayInline, children: containerActions))
+            menuChildren.append(UIMenu(title: "lc.common.container".loc, options: .displayInline, children: containerActions))
         }
 
         // 2. Main Section
@@ -288,8 +288,15 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
         }
     }
 
+    /// An icon picked in the installer is one picture for every style, so there
+    /// is nothing to ask.
+    private func iconStyle() async -> GeneratedIconStyle? {
+        if configuration.model.appInfo.hasCustomIcon { return .Light }
+        return await delegate.promptForGeneratedIconStyle()
+    }
+
     private func createAppClip() async {
-        guard let style = await delegate.promptForGeneratedIconStyle() else {
+        guard let style = await iconStyle() else {
             return
         }
 
@@ -308,7 +315,7 @@ final class LCAppBannerViewController: UIViewController, UIContextMenuInteractio
     }
 
     private func saveIcon() async {
-        guard let style = await delegate.promptForGeneratedIconStyle() else {
+        guard let style = await iconStyle() else {
             return
         }
 

@@ -21,10 +21,15 @@ import StikJIT
     /// mounted. `progress` gets a stage (0 reachability, 1 checking the image,
     /// 2 downloading, 3 mounting, 4 verifying, 5 ready) and, where the stage
     /// has one, how far along it is; otherwise a negative fraction.
-    @objc(prepareDeviceWithPairingFile:ddiPath:timeout:progress:)
-    public static func prepareDevice(pairingFile: URL, ddiPath: URL, timeout: TimeInterval,
+    /// `port` is where the device's pairing service is, found by the app
+    /// (FlekJITPort); one out of range stands for StikJIT's default, 49152.
+    @objc(prepareDeviceWithPairingFile:ddiPath:timeout:port:progress:)
+    public static func prepareDevice(pairingFile: URL, ddiPath: URL, timeout: TimeInterval, port: Int,
                                      progress: @escaping (Int, Double) -> Void) -> NSError? {
-        let config = StikJIT.Configuration(connectionTimeout: timeout)
+        var config = StikJIT.Configuration(connectionTimeout: timeout)
+        if (1...65535).contains(port) {
+            config.rsdPort = UInt16(port)
+        }
         let readiness = StikJIT.prepareDevice(pairingFile: pairingFile, paths: DDIPaths.default(in: ddiPath),
                                               configuration: config) { stage in
             switch stage {

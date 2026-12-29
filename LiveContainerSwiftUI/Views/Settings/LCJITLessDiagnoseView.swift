@@ -18,7 +18,7 @@ struct LCEntitlementView : View {
     @State var isBundleIdCorrect = false
     @State var appGroup = false
     
-    @State var entitlementContent = "Failed to Load Entitlement."
+    @State var entitlementContent = "lc.flek.jitlessDiag.entitlementLoadFailed".loc
     
     var body: some View {
         if loaded {
@@ -107,13 +107,13 @@ struct LCEntitlementView : View {
         } else {
             executablePath = Bundle.main.builtInPlugInsURL?.appendingPathComponent("LiveProcess.appex/LiveProcess").path
             if let executablePath, !FileManager.default.fileExists(atPath: executablePath) {
-                entitlementContent = "LiveProcess is not installed."
+                entitlementContent = "lc.flek.jitlessDiag.liveProcessMissing".loc
                 return
             }
         }
 
         guard let entitlementXML = getExecutableEntitlementXML(executablePath) else {
-            entitlementContent = "Failed to load entitlement."
+            entitlementContent = "lc.flek.jitlessDiag.entitlementLoadFailed".loc
             return
         }
         entitlementContent = entitlementXML
@@ -161,7 +161,7 @@ struct LCEntitlementView : View {
 
 struct LCJITLessDiagnoseView : View {
     @State var loaded = false
-    @State var appGroupId = "Unknown"
+    @State var appGroupId = "lc.common.unknown".loc
     @State var appGroupIdColor : Color = .gray
     @State var store : Store = .SideStore
     @State var certificateDataFound = false
@@ -318,6 +318,8 @@ struct LCJITLessDiagnoseView : View {
                 // What else FlekDeck's signing gives it: the memory apps in
                 // Single Mode can use.
                 FlekMemoryLimitSection()
+                // Under it, folded: Game Mode, which can raise that limit.
+                FlekGameModeSection()
 
                 Section {
                     Button {
@@ -333,8 +335,7 @@ struct LCJITLessDiagnoseView : View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text("lc.settings.jitlessDiagnose".loc)
-                        .font(.headline)
+                    FlekBarTitle("lc.settings.jitlessDiagnose".loc)
                         .onTapGesture {
                             debugTapCount += 1
                             if debugTapCount >= 10 {
@@ -377,7 +378,7 @@ struct LCJITLessDiagnoseView : View {
         
         let task = SecTaskCreateFromSelf(nil)
         guard let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil), let teamId = value.takeRetainedValue() as? String else {
-            errorInfo = "Failed to read com.apple.developer.team-identifier"
+            errorInfo = "lc.flek.jitlessDiag.teamIdFailed".loc
             errorShow = true
             return
         }

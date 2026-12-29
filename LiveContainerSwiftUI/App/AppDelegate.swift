@@ -103,6 +103,9 @@ import Intents
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? ) -> Bool {
         application.shortcutItems = nil
         UserDefaults.standard.removeObject(forKey: "LCNeedToAcquireJIT")
+        // A language picked for FlekDeck in the Settings app since it last ran
+        // reaches the apps in windows this way.
+        FlekAppLanguage.shareChoice()
         
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             // Fix launching app if user opens JIT waiting dialog and kills the app. Won't trigger normally.
@@ -319,9 +322,9 @@ private struct BetaBadgeView: View {
             HStack {
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("iOS Beta Detected")
+                    Text("lc.flek.iosBeta.detected".loc)
                         .font(.system(size: 14, weight: .semibold))
-                    Text("Beta versions of iOS may cause certificate revocation.\nApps and features may not work correctly.\nPlease roll back to the stable release version.")
+                    Text("lc.flek.iosBeta.badgeMessage".loc)
                         .font(.system(size: 11))
                         .multilineTextAlignment(.trailing)
                 }

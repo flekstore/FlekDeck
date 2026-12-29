@@ -262,11 +262,13 @@ struct LCInstalledAppsSection: View {
                         .truncationMode(.tail)
 
                     if let lastUsedAt = appItem.appModel.appInfo.lastLaunched {
+                        // Two lines where the words run long ("Дата последнего
+                        // открытия"): on one, the date was what got cut off.
                         Text("lc.appList.sort.lastLaunched".loc + ": \(formatStorageDate(lastUsedAt))")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 

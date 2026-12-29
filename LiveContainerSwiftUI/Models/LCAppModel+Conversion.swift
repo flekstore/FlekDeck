@@ -188,7 +188,7 @@ extension LCAppModel {
 
     /// Shown when a secondary FlekDeck is asked to convert a shared app.
     private var secondaryFlekDeckMessage: String {
-        "Only the main FlekDeck can convert a shared app to a private one, and this app has to be converted before it can be deleted.\n\nOpen the main FlekDeck and delete it from there."
+        "lc.flek.convert.secondaryFlekDeck".loc
     }
 
     /// Refuses while a LiveContainer has one of the app's containers open: its
@@ -225,12 +225,12 @@ extension LCAppModel {
     /// has it, which reads as nonsense when that FlekDeck is the one they are
     /// looking at.
     private var appStillOpenHereMessage: String {
-        "This app is still open in this FlekDeck. Close its window and try again."
+        "lc.flek.convert.stillOpenHere".loc
     }
 
     /// Shown when neither side of a conversion has the app's bundle.
     private var missingBundleMessage: String {
-        "This app's files are no longer on disk, so there is nothing to convert.\n\nThis usually follows an install that was interrupted after the previous copy had been removed. Press and hold the app on the home screen and choose Uninstall to clear the leftover entry, then install it again."
+        "lc.flek.convert.missingBundle".loc
     }
 
     /// Shown when both sides already hold a copy of the app under the same
@@ -238,16 +238,19 @@ extension LCAppModel {
     /// private gives each side its own copy. Converting would have to write
     /// over one of them, so it stops and says which one is in the way.
     private func duplicateBundleMessage(destinationIsShared: Bool) -> String {
-        let side = destinationIsShared ? "shared" : "private"
-        return "There is already a \(side) copy of this app installed, under the same folder name (\(appInfo.relativeBundlePath ?? "")).\n\nConverting would overwrite it. Uninstall whichever of the two copies you no longer want, then convert this one again."
+        let folder = appInfo.relativeBundlePath ?? ""
+        return (destinationIsShared
+            ? "lc.flek.convert.duplicateBundle.shared %@"
+            : "lc.flek.convert.duplicateBundle.private %@").localizeWithFormat(folder)
     }
 
     /// Shown when a data or tweak folder of the app's has a namesake waiting on
     /// the other side. Only tweak folders realistically hit this — container
     /// folders are named by UUID — so the fix is to rename one of them.
     private func duplicateFolderMessage(_ url: URL, destinationIsShared: Bool) -> String {
-        let side = destinationIsShared ? "shared" : "private"
-        return "A \(side) folder named \"\(url.lastPathComponent)\" already exists, so this app's folder of that name has nowhere to go.\n\nRename one of the two, then convert again."
+        return (destinationIsShared
+            ? "lc.flek.convert.duplicateFolder.shared %@"
+            : "lc.flek.convert.duplicateFolder.private %@").localizeWithFormat(url.lastPathComponent)
     }
 
     /// Whether the bundle still has to be moved, has already been moved by an

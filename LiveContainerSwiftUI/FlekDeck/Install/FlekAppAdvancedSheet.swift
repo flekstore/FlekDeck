@@ -3,7 +3,9 @@
 //  LiveContainerSwiftUI
 //
 //  The gear on an app's page: icon, springboard name and bundle ID, chosen
-//  before the app is installed and applied to the bundle on its way in.
+//  before the app is installed and applied to the bundle on its way in. For an
+//  app installed already, they are for a second copy, which the button beside
+//  the gear puts next to the first.
 //
 //  All three fields are "leave blank to keep the app's own". None of them can be
 //  pre-filled honestly — the IPA's real name, icon and bundle ID only exist once
@@ -17,6 +19,8 @@ import UniformTypeIdentifiers
 struct FlekAppAdvancedSheet: View {
     let app: FSAppModel
     @Binding var overrides: FlekInstallOverrides
+    /// The app is installed already, and what is chosen here is for a copy.
+    var isForCopy = false
 
     @Environment(\.dismiss) private var dismiss
     @State private var name: String = ""
@@ -73,7 +77,7 @@ struct FlekAppAdvancedSheet: View {
     // MARK: Sections
 
     private var intro: some View {
-        Text("lc.flek.advanced.intro".loc)
+        Text((isForCopy ? "lc.flek.advanced.introCopy" : "lc.flek.advanced.intro").loc)
             .font(.system(size: 15))
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -251,7 +255,7 @@ struct FlekAppAdvancedSheet: View {
     /// custom icon, and the bundle ID left to the IPA.
     private func reset() {
         overrides.cleanUpStagedIcon()
-        overrides = FlekInstallOverrides(displayName: app.app_name)
+        overrides = FlekInstallOverrides(displayName: app.app_name, listingName: app.app_name)
         name = app.app_name
         bundleID = ""
         iconImage = nil

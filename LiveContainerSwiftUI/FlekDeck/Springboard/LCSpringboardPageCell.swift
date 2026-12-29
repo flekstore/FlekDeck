@@ -433,6 +433,13 @@ final class LCSpringboardPageCell: UICollectionViewCell {
         return Self.itemsPerPage(forPageSize: contentView.bounds.size)
     }
 
+    /// Puts the latest value of each item in place, by id, without reloading:
+    /// see `LCSpringboardViewController.replaceItemValues`.
+    func replaceItemValues(_ latest: [String: FlekHomeItem]) {
+        items = items.map { latest[$0.id] ?? $0 }
+        pendingReloadItems = pendingReloadItems?.map { latest[$0.id] ?? $0 }
+    }
+
     /// Reload items, deferring if a context menu is active to avoid cell reuse glitches.
     /// When a single item is deleted, applies jSpringBoard's shrink-to-zero animation.
     func safeReloadItems(_ newItems: [FlekHomeItem]) {

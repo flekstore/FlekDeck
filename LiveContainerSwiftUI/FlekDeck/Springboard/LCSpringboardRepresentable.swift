@@ -64,6 +64,10 @@ struct LCSpringboardRepresentable: UIViewControllerRepresentable {
         // read its icon at a bad moment stays blank.
         let signature = items.map(\.displaySignature).joined(separator: "\u{1}")
         if vc.displaySignature != signature {
+            // An app updated in place is a new model in the same tile.
+            if !repaginated, !vc.dragManager.isDragging {
+                vc.replaceItemValues(items)
+            }
             // Recorded as drawn only once it has been: behind a cover there are
             // no cells to reach, and `viewWillAppear` picks it up instead.
             if repaginated || vc.refreshVisibleItems() {

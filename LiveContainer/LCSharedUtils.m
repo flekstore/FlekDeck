@@ -22,6 +22,7 @@ extern NSBundle *lcMainBundle;
 // An NEVPNStatus: 2 is connecting, 3 connected, 4 reasserting.
 @property(readonly) NSInteger status;
 - (BOOL)startVPNTunnelAndReturnError:(NSError **)error;
+- (void)stopVPNTunnel;
 @end
 @interface LCVPNManager : NSObject
 @property(getter=isEnabled) BOOL enabled;
@@ -212,7 +213,6 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
         [workspace openApplicationWithBundleIdentifier:NSUserDefaults.lcMainBundle.bundleIdentifier
                                          configuration:configuration
                                      completionHandler:^(BOOL success, NSError* error) {
-            NSLog(@"success=%d error=%@", success, error);
             completionHandler(success);
         }];
     }
@@ -587,6 +587,9 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     return nil;
 }
 
+// The configuration startBuiltInVPN last loaded, for stopBuiltInVPN.
+static LCVPNManager *LCBuiltInVPNManager;
+
 + (void)startBuiltInVPNWithCompletionHandler:(void (^)(BOOL requested))completionHandler {
     void (^finish)(BOOL) = ^(BOOL requested) {
         if(completionHandler) completionHandler(requested);
@@ -614,6 +617,7 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
             finish(NO);
             return;
         }
+        LCBuiltInVPNManager = manager;
         void (^start)(void) = ^{
             NSInteger status = manager.connection.status;
             if(status >= 2 && status <= 4) {
@@ -634,6 +638,30 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
                 start();
             }];
         }];
+    }];
+}
+
++ (void)stopBuiltInVPN {
+    void (^stop)(LCVPNManager *) = ^(LCVPNManager *manager) {
+        NSInteger status = manager.connection.status;
+        if(status >= 2 && status <= 4) {
+            [manager.connection stopVPNTunnel];
+        }
+    };
+    if(LCBuiltInVPNManager) {
+        stop(LCBuiltInVPNManager);
+        return;
+    }
+    if(![NSUserDefaults.lcSharedDefaults boolForKey:@"LCBuiltInVPNConfigured"]) {
+        return;
+    }
+    dlopen("/System/Library/Frameworks/NetworkExtension.framework/NetworkExtension", RTLD_LAZY);
+    Class managerClass = NSClassFromString(@"NETunnelProviderManager");
+    [managerClass loadAllFromPreferencesWithCompletionHandler:^(NSArray *managers, NSError *error) {
+        LCVPNManager *manager = managers.firstObject;
+        if(manager) {
+            stop(manager);
+        }
     }];
 }
 

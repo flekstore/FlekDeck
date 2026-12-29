@@ -153,7 +153,7 @@ struct LCTweakFolderView : View {
                     Button {
                         Task { await signAllTweaks() }
                     } label: {
-                        Label("sign".loc, systemImage: "signature")
+                        Label("lc.tweakView.sign".loc, systemImage: "signature")
                     }
                 }
 
@@ -180,7 +180,7 @@ struct LCTweakFolderView : View {
                             Label("lc.tweakView.newFolder".loc, systemImage: "folder.badge.plus")
                         }
                     } label: {
-                        Label("add", systemImage: "plus")
+                        Label("lc.tweakView.add".loc, systemImage: "plus")
                     }
                 } else {
                     ProgressView().progressViewStyle(.circular)

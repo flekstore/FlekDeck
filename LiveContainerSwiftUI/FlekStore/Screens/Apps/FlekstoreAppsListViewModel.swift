@@ -42,8 +42,8 @@ class FlekstoreAppsListViewModel: ObservableObject {
     @Published var hasSubscription: Bool = false
     @Published var subscriptionEndDate: String?
     @Published var isBanned: Bool = false
-    @Published var banReason: String = "Unavailable"
-    @Published var banMessage: String = "Your access has been limited by the service."
+    @Published var banReason: String = "lc.flek.access.unavailable".loc
+    @Published var banMessage: String = "lc.flek.access.limited".loc
 
     @Published var deviceDateErrorMessage: String? = nil
     
@@ -107,17 +107,17 @@ class FlekstoreAppsListViewModel: ObservableObject {
      
     @Published var allCategories: [FSCategory] = [
         .init(id: "32", name: " Arcade"),
-        .init(id: "15", name: "Social media"),
-        .init(id: "31", name: "Games"),
-        .init(id: "1", name: "Emulators"),
-        .init(id: "7", name: "Music"),
-        .init(id: "30", name: "Photo & Video"),
-        .init(id: "3", name: "Adult"),
-        .init(id: "16", name: "Movies"),
-        .init(id: "23", name: "Tools"),
-        .init(id: "42", name: "AI tools"),
-        .init(id: "24", name: "Jailbreak"),
-        .init(id: "45", name: "Sport")
+        .init(id: "15", name: "lc.flek.category.socialMedia".loc),
+        .init(id: "31", name: "lc.flek.category.games".loc),
+        .init(id: "1", name: "lc.flek.category.emulators".loc),
+        .init(id: "7", name: "lc.flek.category.music".loc),
+        .init(id: "30", name: "lc.flek.category.photoVideo".loc),
+        .init(id: "3", name: "lc.flek.category.adult".loc),
+        .init(id: "16", name: "lc.flek.category.movies".loc),
+        .init(id: "23", name: "lc.flek.category.tools".loc),
+        .init(id: "42", name: "lc.flek.category.aiTools".loc),
+        .init(id: "24", name: "lc.flek.category.jailbreak".loc),
+        .init(id: "45", name: "lc.flek.category.sport".loc)
     ]
     
     var categories: [FSCategory] {
@@ -211,7 +211,7 @@ class FlekstoreAppsListViewModel: ObservableObject {
         errorMessage = nil
 
         guard let baseURL = currentEndpoint() else {
-            errorMessage = "Invalid repository URL"
+            errorMessage = "lc.flek.installer.invalidRepoURL".loc
             isLoading = false
             return
         }
@@ -518,7 +518,8 @@ class FlekstoreAppsListViewModel: ObservableObject {
                 app_size: release?.size ?? app.size,
                 app_date: release?.date ?? app.versionDate,
                 app_downloads: app.downloads,
-                app_screenshots: app.screenshotURLs.isEmpty ? nil : app.screenshotURLs
+                app_screenshots: app.screenshotURLs.isEmpty ? nil : app.screenshotURLs,
+                app_bundle_id: app.bundleIdentifier
             )
         }
     }
@@ -556,7 +557,7 @@ class FlekstoreAppsListViewModel: ObservableObject {
 
     private func formattedBanReason(_ rawReason: String?) -> String {
         let trimmed = rawReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmed.isEmpty else { return "Unavailable" }
+        guard !trimmed.isEmpty else { return "lc.flek.access.unavailable".loc }
 
         return trimmed
             .replacingOccurrences(of: "_", with: " ")
@@ -566,7 +567,7 @@ class FlekstoreAppsListViewModel: ObservableObject {
     private func formattedBanMessage(_ rawMessage: String?) -> String {
         let trimmed = rawMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !trimmed.isEmpty else {
-            return "Your access has been limited by the service."
+            return "lc.flek.access.limited".loc
         }
 
         return trimmed

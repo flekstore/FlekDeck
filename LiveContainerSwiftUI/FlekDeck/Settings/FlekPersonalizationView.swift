@@ -25,7 +25,7 @@ struct FlekPersonalizationView: View {
     @AppStorage(FlekDeckKeys.homeLayout, store: LCUtils.appGroupUserDefault)
     private var homeLayout: String = FlekHomeLayout.grid.rawValue
     @AppStorage(FlekDeckKeys.homeBarPosition, store: LCUtils.appGroupUserDefault)
-    private var homeBarPosition: String = FlekHomeBarPosition.bottom.rawValue
+    private var homeBarPosition: String = FlekHomeBarPosition.standard.rawValue
 
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
@@ -348,17 +348,24 @@ struct FlekPersonalizationView: View {
                 if selected {
                     Text(title)
                         .font(.system(size: 14))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .foregroundStyle(.white)
                         .padding(.horizontal, 16).padding(.vertical, 6)
                         .background(Capsule().fill(Self.flekBlue))
                 } else {
                     Text(title)
                         .font(.system(size: 14))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .foregroundStyle(.primary)
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 32).padding(.vertical, 16)
+            // The pair sets the tile's width and the content is centred, so this
+            // only decides how wide the name may get: with 32 a side, "Liquid
+            // Glass" or "Cuadrícula" wrapped inside the blue capsule.
+            .padding(.horizontal, 8).padding(.vertical, 16)
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Self.tileFill))
         }
         .buttonStyle(.plain)

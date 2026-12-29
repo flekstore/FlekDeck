@@ -335,6 +335,9 @@ static BOOL gIntendedPlaying = YES;
 /// When a skip last arrived. AVKit pauses on either side of every skip press, and
 /// those pauses are its own business rather than the user's.
 static CFAbsoluteTime gLastSkipTime = 0;
+/// When a float last ended with FlekDeck in the background, its window closed from
+/// the home screen or from over another app.
+static CFAbsoluteTime gFloatClosedAwayTime = 0;
 
 static void lcUnpublishVideoContext(void) {
     lcStopPublishingPlaybackState();
@@ -978,6 +981,11 @@ static void lcTellAppNotFloating(void) {
 /// it either.
 static void lcFloatNow(const char *why, BOOL mayFloatWholeWindow) {
     if(gAppBelievesItIsFloating || gBorrowedLayer || !gAppController) return;
+    // Nor on the heels of a float closed from the home screen. The app hears next
+    // that it is off the screen, and in here that looks no different from the user
+    // leaving FlekDeck: the video just closed would be taken out of the app again,
+    // for a float that cannot begin.
+    if(CFAbsoluteTimeGetCurrent() - gFloatClosedAwayTime < 1.0) return;
     // Floating without being asked follows the app's own switch. Checked here as
     // well as where the host is armed, because the host's idea of this window can
     // be a moment out of date — a toggle turned off while the user was already on
@@ -1212,6 +1220,9 @@ void LCGuestPiPInit(NSString *dataUUID) {
     static int endedToken;
     uint32_t status = notify_register_dispatch(gEndedName.UTF8String, &endedToken,
                                                dispatch_get_main_queue(), ^(int token) {
+        uint64_t hostAway = 0;
+        notify_get_state(token, &hostAway);
+        if(hostAway) gFloatClosedAwayTime = CFAbsoluteTimeGetCurrent();
         lcUnpublishVideoContext();
     });
 

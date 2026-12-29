@@ -23,6 +23,8 @@ import UIKit
 /// Deliberately one predicate rather than two: a manual lock that took a
 /// different path through the geometry code would be a second thing to get right,
 /// and the point of it is to reproduce the automatic behaviour exactly.
+///
+/// Either way it is a turn that is held. A change of size goes through (`noteResize`).
 @objc public final class LCRotationLock: NSObject {
 
     /// True while the phone is lying flat and cannot say how it is being read.
@@ -77,7 +79,11 @@ import UIKit
     }
 
     fileprivate static func sample() {
+        let wasFlat = isFlat
         cachedOrientation = UIDevice.current.orientation
+        // Picked up. The window host left whatever it was held from laying out to
+        // its next layout pass, and nothing else asks for one: see `isManual`.
+        if wasFlat, !isFlat { layOutWindowHost() }
     }
 
     /// Polls only while something can depend on the reading: a guest in a
@@ -171,7 +177,31 @@ import UIKit
     }
 
     /// The single question every geometry guard asks.
-    @objc public static var isLocked: Bool { isFlat || isManual }
+    @objc public static var isLocked: Bool {
+        (isFlat || isManual) && CACurrentMediaTime() >= resizeSettlesAt
+    }
+
+    // MARK: - Changes of size
+
+    /// Until when a change of size is still on its way to the guests.
+    private static var resizeSettlesAt: CFTimeInterval = 0
+    private static let resizeSettleTime: CFTimeInterval = 1
+
+    /// Lets a change of size reach the guests, locked or not.
+    ///
+    /// The lock is there because a phone lying flat does not say which way up its
+    /// screen is being read. How large a window is asks it nothing of the kind: an
+    /// iPhone Duo folded or opened out, as often as not on a table, an iPad's window
+    /// resized, an app given half the screen or all of it back. Held like a turn,
+    /// such a change left the guest drawn at the size it had before.
+    ///
+    /// For a moment rather than for the one call. The window is framed at once, what
+    /// the guest draws into a debounce later (`updateFrameWithSettingsBlock:`), and
+    /// iOS may yet turn the window to suit the display it has come to. How the guest
+    /// has settled by the end of it is what is held from then on.
+    @objc public static func noteResize() {
+        resizeSettlesAt = CACurrentMediaTime() + resizeSettleTime
+    }
 
     /// Why it is locked, for the panel.
     @objc public static var reason: String {
@@ -196,11 +226,23 @@ import UIKit
 
     private static func requestRelayout() {
         guard #available(iOS 16.0, *) else { return }
+        layOutWindowHost()
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .multitaskBarVisibilityChanged, object: nil)
+        }
+    }
+
+    /// Runs the window host's layout pass, which lays its guests out for whatever
+    /// has changed since the last one, and does nothing if nothing has.
+    ///
+    /// Always on the next turn of the run loop: `sample()` is first reached while the
+    /// dock manager is still being made, and asking for it there would never return.
+    private static func layOutWindowHost() {
+        guard #available(iOS 16.0, *) else { return }
         DispatchQueue.main.async {
             let host = MultitaskDockManager.shared.windowHostingView
             host.setNeedsLayout()
             host.layoutIfNeeded()
-            NotificationCenter.default.post(name: .multitaskBarVisibilityChanged, object: nil)
         }
     }
 }

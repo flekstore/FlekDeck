@@ -3,6 +3,7 @@
 #import "LCSharedUtils.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
+#import "Localization.h"
 
 #include <mach/mach.h>
 #include <mach-o/dyld.h>
@@ -141,7 +142,7 @@ static void LCShowJITNotice(int attempt) {
     notice.clipsToBounds = YES;
     notice.translatesAutoresizingMaskIntoConstraints = NO;
     UILabel *label = [UILabel new];
-    label.text = @"JIT is on. You can go back online.";
+    label.text = @"lc.flek.launch.jitOnBackOnline".loc;
     label.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
     label.textColor = UIColor.whiteColor;
     label.textAlignment = NSTextAlignmentCenter;
@@ -219,6 +220,12 @@ static void LCTurnMobileDataBackOn(int attempt) {
 /// started with Mobile Data off or in Airplane Mode: where the FlekJIT
 /// shortcut switched Mobile Data off, it is switched back on, and where the
 /// user did either, on a device that is on nothing they are told.
+///
+/// FlekDeck's VPN is turned off then too, as nothing goes through it until
+/// the next app with JIT starts, which turns it on again. Not where the device
+/// is on nothing at all: a VPN cannot be turned on there, and the next app
+/// would need it already on. In a window FlekDeck sees to it
+/// (FlekJITVPNWatch), as only the app can.
 static void LCWatchForJITHelperDone(void) {
     static int token;
     NSString *name = [NSString stringWithFormat:@"com.flekdeck.jit.done.%d", getpid()];
@@ -229,6 +236,9 @@ static void LCWatchForJITHelperDone(void) {
             // In a window FlekDeck is what is in front, and does it there.
             if (!isLiveProcess) {
                 LCTurnMobileDataBackOn(0);
+                // Mobile Data is coming back, over which the VPN can be
+                // turned on again.
+                [LCSharedUtils stopBuiltInVPN];
             }
             return;
         }
@@ -242,8 +252,12 @@ static void LCWatchForJITHelperDone(void) {
             if (nw_path_uses_interface_type(path, nw_interface_type_wifi) ||
                 nw_path_uses_interface_type(path, nw_interface_type_wired) ||
                 nw_path_uses_interface_type(path, nw_interface_type_cellular)) {
+                if (!isLiveProcess) {
+                    [LCSharedUtils stopBuiltInVPN];
+                }
                 return;
             }
+            // On nothing, the VPN stays on for the next app.
             LCShowJITNotice(0);
         });
         nw_path_monitor_start(monitor);
@@ -264,14 +278,14 @@ static NSString *enableJITWithStikJIT(NSString *docPath) {
         NSTimeInterval now = MAX(clock, [shared doubleForKey:@"FSAccessClockHighWaterMark"]);
         BOOL justConfirmed = fabs(clock - [shared doubleForKey:@"FlekPremiumConfirmedAt"]) < 60;
         if (!justConfirmed && [shared doubleForKey:@"FlekPremiumUntil"] <= now) {
-            return @"FlekJIT needs Premium. Open FlekDeck to renew Premium, or choose StikDebug in Settings › JIT, which is free.";
+            return @"lc.flek.launch.flekJITPremium".loc;
         }
     }
 
     __block NSError *error;
     NSExtension *ext = [NSExtension extensionWithIdentifier:LCSharedUtils.liveProcessBundleIdentifier error:&error];
     if (!ext) {
-        return [@"StikJIT was required, but LiveProcess is missing.\n" stringByAppendingString:error.localizedDescription];
+        return [NSString stringWithFormat:@"lc.flek.launch.stikJITNoLiveProcess %@".loc, error.localizedDescription ?: @""];
     }
     
     // FIXME:
@@ -294,7 +308,7 @@ static NSString *enableJITWithStikJIT(NSString *docPath) {
             sandboxExtension = @(sandboxExtStr);
             [NSUserDefaults.lcSharedDefaults setValue:sandboxExtension forKey:key];
         } else {
-            return @"Failed to resolve pairing file/DDI sandbox token? Please launch using primary FlekDeck first and try again.";
+            return @"lc.flek.launch.sandboxToken".loc;
         }
     }
     
@@ -315,6 +329,9 @@ static NSString *enableJITWithStikJIT(NSString *docPath) {
     // when one was just asked for and that an unanswered first try is no failure.
     NSDate *vpnRequested = [NSUserDefaults.lcSharedDefaults objectForKey:@"LCBuiltInVPNStartRequested"];
     BOOL waitForVPN = [vpnRequested isKindOfClass:NSDate.class] && fabs(vpnRequested.timeIntervalSinceNow) < 20;
+    // The device's pairing service is not always on StikJIT's 49152: the app
+    // finds it before the launch (FlekJITPort) and keeps where.
+    NSInteger port = [NSUserDefaults.lcSharedDefaults integerForKey:@"LCBuiltInJITPort"];
 
     NSExtensionItem *item = [NSExtensionItem new];
     item.userInfo = @{
@@ -324,6 +341,7 @@ static NSString *enableJITWithStikJIT(NSString *docPath) {
         @"sandboxExtension": sandboxExtension,
         @"script": guestAppInfo[@"jitLaunchScriptJs"] ?: @"",
         @"waitForVPN": @(waitForVPN),
+        @"port": @(port),
         @"pid": @(getpid())
     };
     LCWatchForJITHelperDone();
@@ -331,7 +349,7 @@ static NSString *enableJITWithStikJIT(NSString *docPath) {
         error = jitError;
     };
     ext.requestInterruptionBlock = ^(NSUUID *uuid) {
-        error = [NSError errorWithDomain:@"StikJIT" code:1 userInfo:@{NSLocalizedDescriptionKey: @"LiveProcess hosting StikJIT has crashed"}];
+        error = [NSError errorWithDomain:@"StikJIT" code:1 userInfo:@{NSLocalizedDescriptionKey: @"lc.flek.launch.jitHelperCrashed".loc}];
     };
     [ext beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *uuid) {
         CFRunLoopStop(CFRunLoopGetMain());
@@ -345,7 +363,7 @@ static NSString *enableJITWithStikJIT(NSString *docPath) {
     if (checkJITEnabled()) {
         return nil;
     }
-    return error ? [@"FlekJIT failed: " stringByAppendingString:error.localizedDescription] : nil;
+    return error ? [NSString stringWithFormat:@"lc.flek.launch.flekJITFailed %@".loc, error.localizedDescription] : nil;
 }
 
 void overwriteMainCFBundle(void) {
@@ -536,13 +554,16 @@ static BOOL isGuestLaunchAllowed(NSUserDefaults *sharedDefaults) {
 
 static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
     NSString *appError = nil;
-    if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
+    // Not LiveContainer's own key, LCWaitForDebugger: FlekDeck's page in the
+    // iPhone's Settings used to offer that switch to everybody. The page is gone,
+    // and a wait left on there could only be ended in Developer Mode.
+    if([[lcUserDefaults objectForKey:@"FlekWaitForDebugger"] boolValue]) {
         sleep(100);
     }
     if (!LCSharedUtils.certificatePassword && !isSideStore) {
 #if !TARGET_OS_SIMULATOR
         if(@available(iOS 26.0 ,*))  {
-            return @"JITLess mode is required since iOS 26. Please set it up in settings. \nPlease go to FlekDeck Settings -> General -> Import Certificate";
+            return @"lc.flek.launch.jitLessRequired".loc;
         }
 #endif
         // First of all, let's check if we have JIT
@@ -550,7 +571,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             usleep(1000*100);
         }
         if (!checkJITEnabled()) {
-            appError = @"JIT was not enabled. If you want to use FlekDeck without JIT, setup JITLess mode in settings.";
+            appError = @"lc.flek.launch.jitNotEnabled".loc;
             return appError;
         }
     }
@@ -605,7 +626,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
     
     if(!guestAppInfo) {
-        return @"App bundle not found! Unable to read LCAppInfo.plist.";
+        return @"lc.flek.launch.appInfoMissing".loc;
     }
     
     if([guestAppInfo[@"doUseLCBundleId"] boolValue] ) {
@@ -631,7 +652,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     NSBundle *appBundle = [[NSBundle alloc] initWithPathForMainBundle:bundlePath];
     
     if(!appBundle) {
-        return @"App not found";
+        return @"lc.flek.launch.appNotFound".loc;
     }
     
     // find container in Info.plist
@@ -641,7 +662,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
 
     if(dataUUID == nil) {
-        return @"Container not found!";
+        return @"lc.flek.launch.containerNotFound".loc;
     }
     
     if(isLiveProcess && !isSideStore) {
@@ -684,6 +705,24 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         init_bypassDyldLibValidation();
     }
 
+    // Geode, when FlekDeck runs it (FlekGeode.swift): what Geode's own launcher
+    // hands the game, set before the app is loaded, as TweakLoader loads the
+    // loader among its initializers.
+    if ([guestAppInfo[@"flekGeode"] boolValue]) {
+        NSUserDefaults *shared = NSUserDefaults.lcSharedDefaults;
+        setenv("GAME", "1", 1);
+        // TulipHook then writes hooks through Geode's JIT script, which StikJIT
+        // runs only where TXM is, and only once JIT is on.
+        if (isJitEnabled && [shared boolForKey:@"FlekGeodeTXM"]) {
+            setenv("TXM_JIT", "1", 1);
+        }
+        // A restart in safe mode, asked for in the game (UIKit+GuestHooks.m).
+        if ([shared boolForKey:@"FlekGeodeSafeMode"]) {
+            [shared removeObjectForKey:@"FlekGeodeSafeMode"];
+            setenv("LAUNCHARGS", "--geode:safe-mode", 1);
+        }
+    }
+
     // Locate dyld image name address
     const char **path = _CFGetProcessPath();
     const char *oldPath = *path;
@@ -722,7 +761,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
                     bookmarkURL = [NSURL URLByResolvingBookmarkData:bookmarkData options:(1<<10) relativeToURL:nil bookmarkDataIsStale:&isStale error:&err];
                     bool access = [bookmarkURL startAccessingSecurityScopedResource];
                     if(!bookmarkURL || !access) {
-                        return [@"Bookmark resolution failed or unable to access the container. You might need to readd the data storage. %@" stringByAppendingString:err.localizedDescription];
+                        return [NSString stringWithFormat:@"lc.flek.launch.bookmarkFailed %@".loc, err.localizedDescription ?: @""];
                     }
                     [lcUserDefaults removeObjectForKey:@"error"];
                 }
@@ -808,7 +847,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     // Overwrite executable info
     if(!appBundle.executablePath) {
-        return @"App's executable path not found. Please try force re-signing or reinstalling this app.";
+        return @"lc.flek.launch.noExecutable".loc;
     }
 
     NSMutableArray<NSString *> *objcArgv = NSProcessInfo.processInfo.arguments.mutableCopy;
@@ -858,6 +897,12 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         // CFPreferences would have got round to writing its changes out.
         NUDGuestFlushOnTerminationInit();
     }
+    // iOS silences an app that is left unless it asked to play in the background,
+    // and takes every guest for one that did — see LCAudioAway.m. The host says when
+    // that is, and in single mode, where there is none, the app's own notifications.
+    if(!isSideStore) {
+        LCAudioAwayInit(isLiveProcess ? dataUUID : nil);
+    }
     // Background downloads inside LiveProcess get our app group forced onto
     // their session configuration, which is what makes them complete.
     if(isLiveProcess) {
@@ -883,12 +928,12 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if(is32bit) {
         [lcUserDefaults removeObjectForKey:@"LC32BitTranslationLayerLogFile"];
         if (!isJitEnabled) {
-            return @"JIT is required to run 32-bit apps.";
+            return @"lc.flek.launch.jitFor32Bit".loc;
         }
         
         NSString *selected32BitLayer = guestAppInfo[@"selected32BitEmulator"] ?: [lcSharedDefaults stringForKey:@"LCSelected32BitEmulator"];
         if(selected32BitLayer.length == 0) {
-            appError = @"No 32-bit emulator selected";
+            appError = @"lc.flek.launch.no32BitEmulator".loc;
             NSLog(@"[LCBootstrap] %@", appError);
             *path = oldPath;
             return appError;
@@ -898,7 +943,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             selected32bitLayerBundle = [NSBundle bundleWithPath:[NSString stringWithFormat:@"%@/Applications/%@", appGroupFolder.path, selected32BitLayer]];
         }
         if(!selected32bitLayerBundle) {
-            appError = @"Cannot find the selected 32-bit emulator app. Is it available as Shared App?";
+            appError = @"lc.flek.launch.32BitEmulatorMissing".loc;
             NSLog(@"[LCBootstrap] %@", appError);
             *path = oldPath;
             return appError;
@@ -921,7 +966,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     BOOL is27up = false;
     if(@available(iOS 27, *)) { is27up = true; }
     if(is27up && [guestAppInfo[@"segCountMismatch"] boolValue]) {
-        bypass_seg_count_check(dlopenBlock);
+        bypass_linkedit_checks(dlopenBlock);
     } else {
         dlopenBlock();
     }
@@ -977,7 +1022,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Find main()
     appMain = getAppEntryPoint(appHandle);
     if (!appMain) {
-        appError = @"Could not find the main entry point";
+        appError = @"lc.flek.launch.noEntryPoint".loc;
         NSLog(@"[LCBootstrap] %@", appError);
         *path = oldPath;
         return appError;
@@ -993,7 +1038,7 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         char *argv32[] = {(char*)appExecPath, (char*)*path, NULL};
         ret = appMain(sizeof(argv32)/sizeof(*argv32) - 1, argv32, environ);
     }
-    return [NSString stringWithFormat:@"App returned from its main function with code %d.", ret];
+    return [NSString stringWithFormat:@"lc.flek.launch.mainReturned %d".loc, ret];
 }
 
 static void exceptionHandler(NSException *exception) {

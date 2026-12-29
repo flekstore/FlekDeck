@@ -20,7 +20,7 @@ enum UninstallRefused : LocalizedError {
     var errorDescription: String? {
         switch self {
         case .sharedBundle:
-            return "This app is stored in the shared folder, so every FlekDeck on this device uses the same copy — deleting it here would remove it for all of them.\n\nTo delete it, open the app's settings and tap \"Convert to Private App\" first."
+            return "lc.flek.uninstall.sharedBundle %@".localizeWithFormat("lc.appSettings.toPrivateApp".loc)
         }
     }
 }
@@ -32,6 +32,20 @@ class LCAppModel: ObservableObject, Hashable {
     @Published var isAppRunning = false
     @Published var isSigningInProgress = false
     @Published var signProgress = 0.0
+    /// While a launch of the app waits on FlekJIT's search for this iPhone's
+    /// pairing service, which can take more than ten seconds: the home screen
+    /// shows it on the app's icon. Set on the main queue, by
+    /// `FlekJITSetup.ensureReady(for:)`.
+    @Published var isLookingForJIT = false {
+        didSet {
+            if isLookingForJIT != oldValue {
+                NotificationCenter.default.post(name: Self.lookingForJITDidChange, object: self)
+            }
+        }
+    }
+    /// Posted as `isLookingForJIT` changes, with the app as its object: for the
+    /// home grid, whose icons are drawn once and then told what changed.
+    static let lookingForJITDidChange = Notification.Name("LCAppModelLookingForJITDidChange")
     private var observer : NSKeyValueObservation?
     
     @Published var uiIsJITNeeded : Bool {
@@ -60,6 +74,8 @@ class LCAppModel: ObservableObject, Hashable {
     @Published var uiDoSymlinkInbox : Bool {
         didSet {
             appInfo.doSymlinkInbox = uiDoSymlinkInbox
+            // Fix File Picker's default depends on the legacy fix.
+            uiFixFilePickerNew = appInfo.fixFilePickerNew
         }
     }
     @Published var uiUseLCBundleId : Bool {
@@ -70,7 +86,11 @@ class LCAppModel: ObservableObject, Hashable {
     
     @Published var uiFixFilePickerNew : Bool {
         didSet {
-            appInfo.fixFilePickerNew = uiFixFilePickerNew
+            // Stored only when it differs from what the app has now, so showing
+            // the default never turns it into a fixed choice.
+            if appInfo.fixFilePickerNew != uiFixFilePickerNew {
+                appInfo.fixFilePickerNew = uiFixFilePickerNew
+            }
         }
     }
     @Published var uiFixLocalNotification : Bool {
@@ -164,6 +184,12 @@ class LCAppModel: ObservableObject, Hashable {
     @Published var uiSpoofLocation : Bool {
         didSet {
             appInfo.spoofLocation = uiSpoofLocation
+        }
+    }
+
+    @Published var uiGeode : Bool {
+        didSet {
+            appInfo.flekGeode = uiGeode
         }
     }
     
@@ -321,6 +347,7 @@ class LCAppModel: ObservableObject, Hashable {
         self.uiSelected32BitEmulator = appInfo.selected32BitEmulator ?? ""
         self.uiSpoofSDKVersion = appInfo.spoofSDKVersion
         self.uiSpoofLocation = appInfo.spoofLocation
+        self.uiGeode = appInfo.flekGeode
         self.uiRemark = appInfo.remark ?? ""
         self.uiIs32bit = appInfo.is32bit
         self.uiIs32bitEmulator = appInfo.is32bitEmulator
@@ -345,6 +372,13 @@ class LCAppModel: ObservableObject, Hashable {
         if isAppRunning {
             return
         }
+        // A 32-bit app runs inside an emulator, fetched the first time one is
+        // opened. Asked before anything else, as the user may decline.
+        if appInfo.is32bit {
+            guard try await Flek32BitSupport.prepare(for: self) else {
+                return
+            }
+        }
         // Counted toward the Apps widget's Most Used order however the launch
         // goes on: in a window, in single mode, or brought to the front.
         FlekWidgetSync.shared.recordLaunch(of: self)
@@ -367,7 +401,9 @@ class LCAppModel: ObservableObject, Hashable {
         let currentDataFolder = containerFolderName ?? uiSelectedContainer?.folderName
         
         let classicMode = appInfo.defaultClassicMode
-        let multitask = classicMode == 0 ? (multitask ?? shouldLaunchInMultitaskMode) : false
+        // A 32-bit app always opens in single mode: its emulator is a private
+        // app the window process cannot reach, and none has been run there.
+        let multitask = classicMode == 0 && !appInfo.is32bit ? (multitask ?? shouldLaunchInMultitaskMode) : false
         
         if MultitaskManager.isMultitasking() || multitask,
            let currentDataFolder {
@@ -416,9 +452,9 @@ class LCAppModel: ObservableObject, Hashable {
                     LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                     LCUtils.appGroupUserDefault.set(self.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
                     LCUtils.appGroupUserDefault.set(uiSelectedContainer?.folderName, forKey: "LCLaunchExtensionContainerName")
-                    if let urlStr {
-                        LCUtils.appGroupUserDefault.set(urlStr, forKey: "LCLaunchExtensionLaunchURL")
-                    }
+                    // Set even without a link: one left from an earlier launch would
+                    // open in this app otherwise.
+                    LCUtils.appGroupUserDefault.set(urlStr, forKey: "LCLaunchExtensionLaunchURL")
                     LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
                     var launchURLComp = URLComponents()
                     launchURLComp.scheme = freeScheme
@@ -456,10 +492,50 @@ class LCAppModel: ObservableObject, Hashable {
                 isAppRunning = false
             }}
         }
-        try await signApp(force: false)
+        // Geode, when FlekDeck runs it: downloaded or brought up to date before
+        // the signing, which then signs what came too, and before FlekJIT's VPN
+        // can take the place of one the user reaches Geode's servers through.
+        // With Geode off, a game prepared for it without JIT is put back as it
+        // came, as its hooks would lead nowhere.
+        //
+        // In the copy of the data folder the game is about to run on: a window
+        // reopened moments after the last one closed, as Geode's restart does,
+        // runs on the copy that window left in the app group, with the mods
+        // installed in it, until it is put back (LCWindowStaging).
+        var gameDataFolder: URL? = nil
+        var heldStagedContainer: (folderName: String, holder: UUID)? = nil
+        defer {
+            if let heldStagedContainer {
+                LCWindowStaging.releaseStagedContainer(heldStagedContainer.folderName, holder: heldStagedContainer.holder)
+            }
+        }
+        if FlekGeode.isGame(appInfo) {
+            if appInfo.flekGeode, let container = uiSelectedContainer {
+                var dataFolder = container.containerURL
+                if !appInfo.isShared {
+                    let folderName = container.folderName
+                    let holder = UUID()
+                    // Without copying, a window runs on the container in Documents.
+                    let inWindow = multitask && !UserDefaults.standard.bool(forKey: "LCOpenPrivateAppsWithoutCopying")
+                    let staged: URL? = await Task.detached {
+                        LCWindowStaging.stagedContainer(forStartOf: folderName, inWindow: inWindow, holder: holder)
+                    }.value
+                    if let staged {
+                        dataFolder = staged
+                        heldStagedContainer = (folderName, holder)
+                    }
+                }
+                gameDataFolder = dataFolder
+                try await FlekGeode.prepare(self, dataFolder: dataFolder)
+            } else if !appInfo.flekGeode {
+                try await FlekGeode.putBackGame(self)
+            }
+        }
+        try await signApp(force: false, dataFolder: gameDataFolder)
         
         var jitNeeded = appInfo.isJITNeeded || appInfo.is32bit
-        if let forceJIT {
+        // A 32-bit app cannot start without JIT, whatever a link asks for.
+        if let forceJIT, !appInfo.is32bit {
             jitNeeded = forceJIT
         }
 #if targetEnvironment(simulator)
@@ -469,7 +545,7 @@ class LCAppModel: ObservableObject, Hashable {
             // Asked before the app is recorded below as the one to start: a
             // guest started without a working JIT setup fails as it launches,
             // which the user only learns the next time FlekDeck opens.
-            try await FlekJITSetup.ensureReady()
+            try await FlekJITSetup.ensureReady(for: self)
         }
 #endif
         // Location Spoofer is a Premium feature, asked here for the same
@@ -508,7 +584,7 @@ class LCAppModel: ObservableObject, Hashable {
                             return
                         }
                         guard let pidNumber = pidNumber else {
-                            continuation.resume(throwing: "Failed to obtain PID from LiveProcess")
+                            continuation.resume(throwing: "lc.flek.launch.noPid".loc)
                             return
                         }
                         Task {
@@ -562,7 +638,9 @@ class LCAppModel: ObservableObject, Hashable {
         try await signApp(force: true)
     }
     
-    func signApp(force: Bool = false) async throws {
+    /// `dataFolder`: the copy of the data folder the launch is about to use,
+    /// when it isn't the selected container's (runApp).
+    func signApp(force: Bool = false, dataFolder launchDataFolder: URL? = nil) async throws {
         var signError : String? = nil
         var signSuccess = false
         defer {
@@ -623,6 +701,23 @@ class LCAppModel: ObservableObject, Hashable {
                 // from opening; it only fails to load, and TweakLoader says so in
                 // the app. Force Sign still reports it here.
                 NSLog("[LC] Global tweaks not signed: \(error.localizedDescription)")
+            }
+        }
+
+        // Dylibs a launcher app keeps in its own data folder, such as Geode's
+        // loader and mods, which iOS 27 refuses unsigned even with JIT: see
+        // FlekLauncherGuestSigning. The folder the launch is about to use.
+        if let dataFolder = launchDataFolder ?? uiSelectedContainer?.containerURL {
+            do {
+                try await FlekLauncherGuestSigning.signOwnDylibs(inDataFolder: dataFolder, force: force) {
+                    Task{ await MainActor.run {
+                        self.isSigningInProgress = true
+                    }}
+                }
+            } catch let error where !force {
+                // As with a global tweak: the app opens and says itself what it
+                // could not load. Force Sign still reports it here.
+                NSLog("[LC] Dylibs in the app's data folder not signed: \(error.localizedDescription)")
             }
         }
     }

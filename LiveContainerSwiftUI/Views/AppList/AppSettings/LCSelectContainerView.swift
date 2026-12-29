@@ -36,6 +36,9 @@ struct LCSelectContainerView : View{
             }
             .environment(\.editMode, .constant(.active))
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    FlekBarTitle("lc.container.selectUnused".loc)
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
                         isPresent = false

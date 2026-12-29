@@ -379,6 +379,9 @@ static PiPManager* sharedInstance = nil;
 
 /// Builds a controller bound to `vc`, ready to start but not started.
 - (void)prepareControllerForVC:(AppSceneViewController*)vc {
+    // A start replaced before it was over is never heard from again: -didStop has
+    // no answer for a controller that is not the current one.
+    [self letGoOfGuest];
     self.displayingVC = vc;
     self.preparedVideoContextId = vc.guestVideoContextId;
     self.pipVideoCallViewController = [AVPictureInPictureVideoCallViewController new];
@@ -658,6 +661,7 @@ static PiPManager* sharedInstance = nil;
     // on backgrounding again, take a *mixable* session rather than this one —
     // secondary audio costs the guest nothing.
     self.isStartingPiP = YES;
+    self.displayingVC.isHostReturning = NO;
 
     // Nothing to move or lay out on this path: AVKit builds the window's content
     // from the source layer itself, and sizes the window from the video.
@@ -743,6 +747,18 @@ static PiPManager* sharedInstance = nil;
     self.guestOnStageObserver = nil;
 }
 
+/// Undoes what -willStart did to the guest, for a float that came to nothing: held
+/// in front with no window to show for it, it would play on after the user has left
+/// FlekDeck. Nothing to do for a guest that is not held, which is every start that
+/// failed before it got that far.
+- (void)letGoOfGuest {
+    [self endKeepingGuestOnStage];
+    AppSceneViewController *vc = self.displayingVC;
+    if(!vc.isHeldInFront) return;
+    vc.shouldIgnoreSceneUpdates = NO;
+    [vc setBackgroundNotificationEnabled:true];
+}
+
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     // A controller already replaced — PiP handed from one window to another
     // before its stop came back — has nothing here that is still its own: the
@@ -794,6 +810,7 @@ static PiPManager* sharedInstance = nil;
     // waits on the window's fade: there is then something on stage where the
     // PiP window is headed. -willStop brings the window back as well, and both
     // run for a press of this button; the return is harmless to repeat.
+    self.displayingVC.isHostReturning = YES;
     DecoratedAppSceneViewController *decoratedVC = self.displayingDecoratedVC;
     // On the video path the window never left the stage, so there is nothing to
     // wait for — only LiveContainer itself to come forward, which the system does
@@ -811,6 +828,9 @@ static PiPManager* sharedInstance = nil;
     // A start that never became one: nothing is holding this controller now, and
     // leaving the flag set would keep the window armed on it forever.
     self.isStartingPiP = NO;
+    // Only for the controller still in use. One already replaced has let go of its
+    // guest, and the guest held now is its successor's.
+    if(pictureInPictureController == self.pipController) [self letGoOfGuest];
     NSLog(@"[LC] PiP failed to start: %@", error);
 
     // Showing only the video is the better window but the newer path, and it asks

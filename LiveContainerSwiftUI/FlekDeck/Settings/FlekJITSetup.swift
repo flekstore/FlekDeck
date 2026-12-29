@@ -62,6 +62,20 @@ enum FlekBuiltInJIT {
         (try? LCPath.pairingFilePath.checkResourceIsReachable()) ?? false
     }
 
+    /// Whether the developer disk image has been downloaded, which the first
+    /// check or start with JIT does, and which takes a network: without one
+    /// either can only fail.
+    static var hasDiskImage: Bool {
+        let folder = LCUtils.builtInJITFolder().appendingPathComponent("DMG")
+        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) else {
+            return false
+        }
+        for case let file as URL in files where (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+            return true
+        }
+        return false
+    }
+
     /// Whether a pairing file, read as a property list, holds a RemotePairing
     /// record, which is the one StikJIT connects with. A pairing file made by
     /// an older tool holds only a lockdown record.
@@ -98,29 +112,86 @@ enum FlekBuiltInJIT {
         return record[madeOnDeviceKey] as? Bool == true
     }
 
-    /// Whether anything answers at the address a VPN gives this device, which
-    /// is the only way to tell that LocalDevVPN is connected: another app's VPN
-    /// cannot be asked about.
-    static func isDeviceReachable(within timeout: TimeInterval = 0.7) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let connection = NWConnection(host: "10.7.0.1", port: 49152, using: .tcp)
-            let answer = OneAnswer<Bool> { isReachable in
-                connection.cancel()
-                continuation.resume(returning: isReachable)
-            }
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: answer.give(true)
-                case .failed, .cancelled: answer.give(false)
-                default: break
-                }
-            }
-            let queue = DispatchQueue.global(qos: .userInitiated)
-            connection.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + timeout) {
-                answer.give(false)
-            }
+    /// Whether this device's pairing service answers through the VPN, on the
+    /// port it was last found on or on 49152, which is also the only way to
+    /// tell that LocalDevVPN is connected: another app's VPN cannot be asked
+    /// about. Quick; a service that has moved is found by
+    /// `FlekJITPort.search`.
+    static func isDeviceReachable() async -> Bool {
+        await FlekJITPort.find(search: false).found != nil
+    }
+
+    /// Where the pairing service answers, wherever it is: where it has moved
+    /// off its port, that takes the search, which is only worth it where JIT
+    /// can be started at all, not over mobile data, nor where the service
+    /// turns connections down (`FlekJITPort.Lookup.turnedDownOn`). With mobile
+    /// data in use beside Wi-Fi it is made: the service may have moved there as
+    /// anywhere, and mobile data is the reason only where it is not found.
+    /// - Parameter willSearch: Called on the main queue as the search begins.
+    static func findMovedService(willSearch: (() -> Void)? = nil) async -> FlekJITPort.Lookup {
+        let lookup = await FlekJITPort.find(search: false)
+        guard lookup.found == nil, lookup.turnedDownOn == nil else {
+            return lookup
         }
+        let connection = await Self.connection()
+        guard connection != .mobileData else {
+            return lookup
+        }
+        // A launch that then waits for Mobile Data to go off asks this again
+        // and again (LCAppListView), and searching each time would hold it up
+        // for longer than the switching takes.
+        let interval: TimeInterval = connection == .wifiAndMobileData ? 120 : 0
+        return FlekJITPort.Lookup(found: await FlekJITPort.search(atMostEvery: interval, willSearch: willSearch),
+                                  turnedDownOn: nil)
+    }
+
+    /// Whether StikJIT's error says that this iPhone turned the session down
+    /// as it began: did not take FlekDeck's pairing, or dropped the
+    /// connection, which it does to every host once it has none paired. A new
+    /// pairing file is what may help.
+    /// - Parameter stage: How far StikJIT had come, in StikJITPreflight's
+    ///   stages: the tunnel to the device is opened by stage 1, checking the
+    ///   disk image. A connection dropped later is more likely the network's,
+    ///   on the way to Apple's server for the disk image.
+    static func isPairingRefused(_ error: String, stage: Int) -> Bool {
+        // StikJIT's errors read as Rust prints them: the error's name, and
+        // for a socket the system's message.
+        let refusals = ["PairVerifyFailed", "Pair verify failed", "PairingRejected",
+                        "Pairing data contained error response", "InvalidHostID"]
+        if refusals.contains(where: { error.contains($0) }) {
+            return true
+        }
+        return stage <= 1 && (error.contains("ConnectionReset") || error.contains("Connection reset by peer"))
+    }
+
+    /// Where StikJIT's error says the developer disk image could not be had:
+    /// the copy it downloads once, from GitHub, or the signature Apple's
+    /// server gives it for this iPhone as it is mounted. A network with no
+    /// internet, or one that blocks the server, is what keeps either.
+    /// StikJITHeadless/main.m reads a launch's error the same way.
+    enum DiskImageTrouble {
+        /// From github.com, where StikJIT downloads it.
+        case download
+        /// From gs.apple.com, which signs it.
+        case signing
+    }
+
+    static func diskImageTrouble(in error: String) -> DiskImageTrouble? {
+        // StikJIT's own words for its download (StikJITError.ddiDownload).
+        if error.contains("Failed to download Developer Disk Image") {
+            return .download
+        }
+        // Apple's server, which idevice asks over plain HTTP: a name that could
+        // not be looked up (the device itself is reached by its address), a
+        // request that failed or was sent elsewhere, as by a Wi-Fi's sign-in
+        // page, or an answer that was not Apple's. Not where Apple answered
+        // and declined: the error says why, and another network would not help.
+        let signing = ["gs.apple.com", "TSS", "Tss", "REQUEST_STRING", "request string",
+                       "lookup address", "nodename nor servname", "HTTP request failed", "redirect"]
+        if !error.contains("non-success value"), signing.contains(where: { error.contains($0) }) {
+            return .signing
+        }
+        return nil
     }
 
     /// What the device is connected through, which decides whether JIT can be
@@ -134,6 +205,14 @@ enum FlekBuiltInJIT {
     enum Connection {
         case wifi
         case mobileData
+        /// On Wi-Fi with mobile data in use as well, which iOS does by itself
+        /// where Wi-Fi is slow or unusable: Connectivity Assist, in the Wi-Fi
+        /// settings (Wi-Fi Assist before, under Cellular). Seen in a user's
+        /// report on iOS 27.2.1, where JIT timed out as it does over mobile
+        /// data; that iOS counts the VPN as on mobile data then is inferred
+        /// from that, not tested. So mobile data is taken for the reason last,
+        /// once nothing else is found to be.
+        case wifiAndMobileData
         /// No connection at all, as in Airplane Mode.
         case offline
     }
@@ -148,9 +227,16 @@ enum FlekBuiltInJIT {
                 continuation.resume(returning: connection)
             }
             monitor.pathUpdateHandler = { path in
-                if path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet) {
+                // Both, where iOS helps Wi-Fi out with mobile data. Plain
+                // Wi-Fi has come as Wi-Fi alone in users' reports, though not
+                // known to be with Mobile Data switched on.
+                let onWiFi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+                let onMobileData = path.usesInterfaceType(.cellular)
+                if onWiFi && onMobileData {
+                    answer.give(.wifiAndMobileData)
+                } else if onWiFi {
                     answer.give(.wifi)
-                } else if path.usesInterfaceType(.cellular) {
+                } else if onMobileData {
                     answer.give(.mobileData)
                 } else if path.status == .satisfied {
                     answer.give(nil)
@@ -199,7 +285,18 @@ enum FlekJITSetup {
         /// Mobile Data off is all that is missing, which the FlekJIT shortcut
         /// can see to (FlekMobileDataShortcut).
         var isOverMobileData = false
+        /// All that is missing is FlekDeck's VPN, which the warning can see
+        /// to itself and then start the app; nil where it cannot.
+        var vpnFix: VPNFix?
         var errorDescription: String? { message }
+
+        enum VPNFix {
+            /// It went away after JIT had started, and is added back, which
+            /// iOS asks the user to allow.
+            case addBack
+            /// It did not come up when turned on, and is turned on again.
+            case turnOnAgain
+        }
     }
 
     /// Says when what the device is connected through has changed, for a
@@ -291,8 +388,12 @@ enum FlekJITSetup {
     }
 
     /// Throws `NotReady` where starting an app with JIT would only fail.
+    /// - Parameter app: The app about to be started, whose icon shows the
+    ///   search for this iPhone's pairing service where it has moved off its
+    ///   port: that takes more than ten seconds where nothing is found, with
+    ///   nothing else on the screen meanwhile.
     @MainActor
-    static func ensureReady() async throws {
+    static func ensureReady(for app: LCAppModel? = nil) async throws {
         // Installed with TrollStore, an app has JIT from the start, and no
         // enabler is asked for it whatever is chosen here.
         if access("\(Bundle.main.bundlePath)/../_TrollStore", F_OK) == 0 {
@@ -304,7 +405,10 @@ enum FlekJITSetup {
         }
         switch enabler {
         case .StikJITHeadless:
-            try await ensureBuiltInReady()
+            defer { app?.isLookingForJIT = false }
+            try await ensureBuiltInReady {
+                app?.isLookingForJIT = true
+            }
         case .SideJITServer:
             // What a fresh install is set to, with nothing filled in.
             let address = defaults.string(forKey: "LCSideJITServerAddress") ?? ""
@@ -318,8 +422,10 @@ enum FlekJITSetup {
         }
     }
 
+    /// - Parameter willSearch: Called on the main queue as a search for the
+    ///   pairing service begins.
     @MainActor
-    private static func ensureBuiltInReady() async throws {
+    private static func ensureBuiltInReady(willSearch: @escaping () -> Void) async throws {
         if let blocker = FlekBuiltInJIT.blocker {
             throw NotReady(message: blocker)
         }
@@ -329,6 +435,14 @@ enum FlekJITSetup {
         // cannot see.
         if DataManager.shared.model.multiLCStatus == 0, !FlekBuiltInJIT.hasPairingFile {
             throw NotReady(message: "lc.flek.jit.notReady.setUp".loc)
+        }
+        // A first start with no network could only fail where it downloads
+        // the developer disk image, whatever else is in place. Asked of the
+        // FlekDeck that holds the setup only: another one has no disk image of
+        // its own.
+        if FlekBuiltInJIT.hasPairingFile, !FlekBuiltInJIT.hasDiskImage,
+           await FlekBuiltInJIT.connection() == .offline {
+            throw connectionNotReady("lc.flek.jit.notReady.noNetwork")
         }
         let vpn = FlekLoopbackVPN.shared
         if FlekLoopbackVPN.isAvailable {
@@ -342,30 +456,81 @@ enum FlekJITSetup {
                     if await FlekBuiltInJIT.connection() == .offline {
                         throw connectionNotReady("lc.flek.jit.notReady.offline")
                     }
-                    throw NotReady(message: "lc.flek.jit.notReady.vpn".loc)
+                    // Tried a few times over already (FlekLoopbackVPN.connect),
+                    // and the warning offers to try again rather than send the
+                    // user to the switch on the JIT page, which does the same.
+                    throw NotReady(message: "lc.flek.jit.notReady.vpn".loc, vpnFix: .turnOnAgain)
                 }
                 // With the VPN up the device still does not answer over mobile
                 // data, and a launch would end in the helper's timeout, which
                 // asks about the VPN. The VPN is left on, so that Airplane
-                // Mode is all that is still needed. Not answering for another
-                // reason is left to the launch, as it was.
-                if !(await FlekBuiltInJIT.isDeviceReachable()), await FlekBuiltInJIT.connection() == .mobileData {
-                    var notReady = connectionNotReady("lc.flek.jit.notReady.mobileData")
-                    notReady.isOverMobileData = true
-                    throw notReady
+                // Mode is all that is still needed. Anywhere else the service
+                // may have moved off its port, and is looked for. On no network
+                // one that still is not found leaves the launch nothing to start
+                // JIT through, and a network is asked for; on Wi-Fi alone that
+                // is left to the launch, as it was.
+                let lookup = await FlekBuiltInJIT.findMovedService(willSearch: willSearch)
+                if lookup.found == nil {
+                    // As it is once the search is over, which takes a while:
+                    // iOS starts and stops using mobile data beside Wi-Fi by
+                    // itself.
+                    let connection = await FlekBuiltInJIT.connection()
+                    if connection == .mobileData {
+                        var notReady = connectionNotReady("lc.flek.jit.notReady.mobileData")
+                        notReady.isOverMobileData = true
+                        throw notReady
+                    }
+                    // A service that turns every connection down has no host
+                    // paired, FlekDeck included, and the launch would only end
+                    // in a socket error.
+                    if lookup.turnedDownOn != nil {
+                        throw NotReady(message: "lc.flek.jit.notReady.pairingGone".loc)
+                    }
+                    // Found on no port, with mobile data in use beside Wi-Fi:
+                    // the user is on Wi-Fi already, and only Mobile Data is to
+                    // go off, which the FlekJIT shortcut does where it is set
+                    // up.
+                    if connection == .wifiAndMobileData {
+                        var notReady = connectionNotReady("lc.flek.jit.notReady.wifiAndMobileData")
+                        notReady.isOverMobileData = true
+                        throw notReady
+                    }
+                    if connection == .offline {
+                        throw connectionNotReady("lc.flek.jit.notReady.noNetwork")
+                    }
                 }
                 return
             }
         }
         // No VPN of FlekDeck's own, which leaves LocalDevVPN.
-        if !(await FlekBuiltInJIT.isDeviceReachable()) {
+        let lookup = await FlekBuiltInJIT.findMovedService(willSearch: willSearch)
+        if lookup.found == nil {
+            // Turned down: no host paired. Over mobile data the rest decides,
+            // as JIT cannot start there whatever is paired.
+            let connection = await FlekBuiltInJIT.connection()
+            if lookup.turnedDownOn != nil, connection != .mobileData {
+                throw NotReady(message: "lc.flek.jit.notReady.pairingGone".loc)
+            }
             if FlekLoopbackVPN.isAvailable {
+                // JIT has started before, and its VPN has gone since, deleted
+                // in the Settings app or with its network settings reset. The
+                // warning offers to add it back (LCAppListView) rather than
+                // send the user through the setup again.
+                if DataManager.shared.model.multiLCStatus == 0, FlekBuiltInJIT.hasPairingFile,
+                   UserDefaults.standard.double(forKey: "FlekJITReadyAt") > 0 {
+                    throw NotReady(message: "lc.flek.jit.notReady.vpnGone".loc, vpnFix: .addBack)
+                }
                 throw NotReady(message: "lc.flek.jit.notReady.setUp".loc)
             }
             // Whether LocalDevVPN is connected cannot be told, so over mobile
             // data both it and Airplane Mode are asked for, in their order.
-            if await FlekBuiltInJIT.connection() == .mobileData {
+            if connection == .mobileData {
                 throw connectionNotReady("lc.flek.jit.notReady.mobileData.other")
+            }
+            // With Wi-Fi in use as well, only Mobile Data is to go off, unless
+            // no VPN is up at all: then that is what is missing, as on Wi-Fi.
+            if connection == .wifiAndMobileData, FlekJITPort.isRoutedThroughTunnel() {
+                throw connectionNotReady("lc.flek.jit.notReady.wifiAndMobileData")
             }
             throw NotReady(message: "lc.flek.jit.notReady.vpn".loc)
         }

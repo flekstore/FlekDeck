@@ -32,6 +32,10 @@ struct FSAppModel: Identifiable, Codable, Equatable {
     var app_date: String? = nil
     var app_downloads: Int? = nil
     var app_screenshots: [String]? = nil
+    /// The app's bundle ID, where the repo gives one (`bundleIdentifier`):
+    /// which installed app an install of it replaces is known before the
+    /// download, so its progress goes on that app's icon.
+    var app_bundle_id: String? = nil
 
     var id: Int { app_id }
 }

@@ -14,6 +14,9 @@ static void *kBackdropObservationContext = &kBackdropObservationContext;
     /// The size the windows were last laid out against, so a layout pass that
     /// changes nothing costs nothing.
     CGRect _lastLaidOutBounds;
+    /// The size at the last layout pass, whether or not the guests were laid out
+    /// for it.
+    CGSize _lastSeenSize;
     /// Set while the backdrop itself is being moved, so the reordering methods
     /// below do not set about moving it again.
     BOOL _placingBackdrop;
@@ -249,16 +252,29 @@ static BOOL LCRotationIsLocked(void) {
     return LCRotationLock.isLocked;
 }
 
+static BOOL LCSizesMatch(CGSize a, CGSize b) {
+    return fabs(a.width - b.width) < 1 && fabs(a.height - b.height) < 1;
+}
+
 - (void)layoutSubviews {
     [super layoutSubviews];
-    // HARD LOCK: while the phone is flat, do not propagate a bounds change to the
+    // A turn swaps the two sides, and is what the lock below holds. Any other new
+    // size is a real one, whichever way up the phone is read, and goes through: an
+    // iPhone Duo folded or opened out, an iPad's window resized.
+    CGSize size = self.bounds.size, seen = _lastSeenSize;
+    _lastSeenSize = size;
+    if(seen.width > 0 && seen.height > 0 && size.width > 0 && size.height > 0
+       && !LCSizesMatch(size, seen) && !LCSizesMatch(size, CGSizeMake(seen.height, seen.width))) {
+        [LCRotationLock noteResize];
+    }
+    // HARD LOCK: while the phone is flat, do not propagate a turn to the
     // guests — and deliberately return BEFORE recording it as laid out.
     //
     // Recording it would mark the new bounds as handled while the guests were
     // never told, so lifting the phone would find nothing left to reconcile and
     // the freeze would become permanent. Leaving `_lastLaidOutBounds` stale means
-    // the very next layout pass after the phone is picked up still sees a
-    // difference and repairs everything in one go.
+    // the very next layout pass after the phone is picked up, which the lock asks
+    // for as it lets go, still sees a difference and repairs everything in one go.
     BOOL locked = LCRotationIsLocked();
     if(!locked && CGRectEqualToRect(self.bounds, _lastLaidOutBounds)) return;
     if(!locked) _lastLaidOutBounds = self.bounds;

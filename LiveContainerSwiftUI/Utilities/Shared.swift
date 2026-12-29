@@ -160,15 +160,23 @@ class SharedModel: ObservableObject {
         needsCertificate || isCertificateInvalid || isPremiumEndUnseen
     }
 
-    /// What the Settings icon on the home screen counts: the certificate,
-    /// and an end of Premium not looked at yet.
+    /// Whether there is a newer FlekDeck to install, as the top of Settings
+    /// shows: counted until it is installed, as iOS counts a software update
+    /// on its own Settings icon. Kept here, from FlekSelfUpdate, so that what
+    /// draws the count has only this model to watch.
+    @Published private(set) var isFlekDeckUpdateWaiting = false
+
+    /// What the Settings icon on the home screen counts: the certificate, an
+    /// end of Premium not looked at yet, and a newer FlekDeck.
     var settingsAttentionCount: Int {
         (needsCertificate || isCertificateInvalid ? 1 : 0) + (isPremiumEndUnseen ? 1 : 0)
+            + (isFlekDeckUpdateWaiting ? 1 : 0)
     }
 
     private var certificateObservation: NSKeyValueObservation?
     private var certificateDataObservation: NSKeyValueObservation?
     private var premiumObservations: [NSKeyValueObservation] = []
+    private var selfUpdateObservation: AnyCancellable?
     private var foregroundObserver: NSObjectProtocol?
 
     // Apple's last word on whether the stored certificate is revoked, kept
@@ -195,13 +203,9 @@ class SharedModel: ObservableObject {
         UIDevice.current.userInterfaceIdiom == .phone
     }()
     
-    static let isLiquidGlassEnabled = {
-        if #available(iOS 19.0, *), (dyld_get_program_sdk_version() >= 0x1a0000 || UserDefaults.standard.bool(forKey: "com.apple.SwiftUI.IgnoreSolariumLinkedOnCheck")) {
-            if let compatibilityEnabled = Bundle.main.infoDictionary?["UIDesignRequiresCompatibility"] as? Bool, compatibilityEnabled {
-                return false
-            }
-            
-            return true
+    static let isLiquidGlassEnabled: Bool = {
+        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern:-2), "_UISolariumEnabled") {
+            return unsafeBitCast(symbol, to: (@convention(c) () -> Bool).self)()
         }
         return false
     }()
@@ -328,6 +332,14 @@ class SharedModel: ObservableObject {
     /// asked twice at once.
     private var isCheckingPremiumEnd = false
 
+    /// Re-reads whether there is a newer FlekDeck, publishing only a change.
+    private func refreshFlekDeckUpdate() {
+        let waiting = FlekSelfUpdate.shared.update != nil
+        if waiting != isFlekDeckUpdateWaiting {
+            isFlekDeckUpdateWaiting = waiting
+        }
+    }
+
     private func publishCertificateInvalid(_ invalid: Bool) {
         if invalid != isCertificateInvalid {
             isCertificateInvalid = invalid
@@ -364,6 +376,12 @@ class SharedModel: ObservableObject {
                 DispatchQueue.main.async { self?.refreshPremiumAttention() }
             },
         ]
+        // What is known of FlekDeck's own releases, and the preview of one.
+        // This is said before the change is made, so it is read on the next
+        // turn of the main queue.
+        selfUpdateObservation = FlekSelfUpdate.shared.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshFlekDeckUpdate() }
+        }
         // Another FlekDeck sharing the app group can import or remove one
         // while this one is in the background, and a certificate or Premium
         // can run out meanwhile.
@@ -374,10 +392,12 @@ class SharedModel: ObservableObject {
             self?.refreshPremiumAttention()
         }
         // After launch rather than during it: reading the certificate loads
-        // the signing library.
+        // the signing library, and whether FlekDeck is behind is read from
+        // this model's owner, still being made now.
         DispatchQueue.main.async { [weak self] in
             self?.refreshCertificateValidity()
             self?.refreshPremiumAttention()
+            self?.refreshFlekDeckUpdate()
         }
     }
 }
@@ -657,31 +677,31 @@ enum BatchMoveError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .emptySource(let url):
-            return "Source URL is invalid: \(url)"
+            return "lc.flek.move.sourceInvalid %@".localizeWithFormat(String(describing: url))
         case .sourceDoesNotExist(let url):
-            return "Source does not exist: \(url.path)"
+            return "lc.flek.move.sourceMissing %@".localizeWithFormat(url.path)
         case .sourceIsNotReachable(let url, let error):
-            return "Source is not reachable: \(url.path). \(error)"
+            return "lc.flek.move.sourceUnreachable %@ %@".localizeWithFormat(url.path, String(describing: error))
         case .sourceParentIsNotWritable(let url):
-            return "Source parent is not writable: : \(url.path)"
+            return "lc.flek.move.sourceParentNotWritable %@".localizeWithFormat(url.path)
         case .destinationAlreadyExists(let url):
-            return "Destination already exists: \(url.path). Delete or rename this file/folder to continue."
+            return "lc.flek.move.destinationExists %@".localizeWithFormat(url.path)
         case .destinationParentDoesNotExist(let url):
-            return "Destination parent directory does not exist: \(url.path)"
+            return "lc.flek.move.destinationParentMissing %@".localizeWithFormat(url.path)
         case .destinationParentIsNotDirectory(let url):
-            return "Destination parent is not a directory: \(url.path)"
+            return "lc.flek.move.destinationParentNotFolder %@".localizeWithFormat(url.path)
         case .destinationParentIsNotWritable(let url):
-            return "Destination parent is not writable: \(url.path)"
+            return "lc.flek.move.destinationParentNotWritable %@".localizeWithFormat(url.path)
         case .duplicateSource(let url):
-            return "Duplicate source URL in move list: \(url.path)"
+            return "lc.flek.move.duplicateSource %@".localizeWithFormat(url.path)
         case .duplicateDestination(let url):
-            return "Duplicate destination URL in move list: \(url.path)"
+            return "lc.flek.move.duplicateDestination %@".localizeWithFormat(url.path)
         case .sourceEqualsDestination(let url):
-            return "Source and destination are the same: \(url.path)"
+            return "lc.flek.move.sameSourceAndDestination %@".localizeWithFormat(url.path)
         case .moveWouldPlaceDirectoryInsideItself(let source, let destination):
-            return "Cannot move directory \(source.path) inside itself at \(destination.path)"
+            return "lc.flek.move.intoItself %@ %@".localizeWithFormat(source.path, destination.path)
         case .moveFailed(let source, let destination, let error):
-            return "Failed to move \(source.path) to \(destination.path). \(error)"
+            return "lc.flek.move.failed %@ %@ %@".localizeWithFormat(source.path, destination.path, String(describing: error))
         }
     }
 

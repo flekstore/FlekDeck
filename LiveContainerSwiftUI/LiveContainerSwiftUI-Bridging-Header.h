@@ -13,6 +13,8 @@
 #include "Utilities/LCDevicePairing.h"
 #include "Utilities/LCDeviceLog.h"
 #include "Utilities/unarchive.h"
+#include "FlekDeck/Settings/FlekGeodeUnzip.h"
+#include "FlekDeck/Settings/FlekGeodePatcher.h"
 #include "../MultitaskSupport/AppSceneViewController.h"
 #include "../MultitaskSupport/LCGuestVolume.h"
 #include "../MultitaskSupport/DecoratedAppSceneViewController.h"

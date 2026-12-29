@@ -42,6 +42,10 @@
 //      this process entirely, so there are no buffers here to touch.
 //    - WKWebView is the one all-or-nothing path: WebKit's page-muted SPI is a
 //      switch, so a web view is silent at zero and untouched anywhere above it.
+//    - from iOS 26 the audio session has a mute switch of its own, which is on
+//      while the gain is zero. It reaches what none of the above can: sound made
+//      inside iOS's own frameworks, Apple's OpenAL for one, whose calls to
+//      CoreAudio pass no pointer that could be replaced.
 //
 //  Throughout, the app's own volume is remembered and the gain multiplies it, so
 //  a window at 40% is at 40% of whatever the app set — and returning to full
@@ -50,6 +54,9 @@
 //  The host sends the level over a Darwin notification named for the guest's
 //  container, which is the only channel left between the two processes once the
 //  extension request has been delivered.
+//
+//  A guest that is out of sight is silenced through here as well, whatever level its
+//  window is at. Which guests, and when, is LCAudioAway.m's to say.
 //
 @import Foundation;
 @import ObjectiveC;
@@ -60,6 +67,7 @@
 #import <stdatomic.h>
 #import <pthread.h>
 
+#import "LCAudioMute.h"
 #import "Tweaks.h"
 #import "LCSharedUtils.h"
 #import "../../litehook/src/litehook.h"
@@ -149,7 +157,19 @@ static const NSUInteger kLCWebKitAudioIsMuted = 1;
 
 #pragma mark - State
 
-// The window's gain, 0 through 1. Read from realtime audio threads, where a lock
+// Not the main queue. A guest that runs its own frame loop can leave the main
+// queue drained rarely or, mid-hang, never — and a mute that waits on the app
+// being responsive is a mute that fails exactly when it is wanted.
+dispatch_queue_t LCAudioMuteQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("com.kdt.livecontainer.audiomute", DISPATCH_QUEUE_SERIAL);
+    });
+    return queue;
+}
+
+// The gain in effect, 0 through 1. Read from realtime audio threads, where a lock
 // or an ObjC message send would be a dropout waiting to happen. Relaxed ordering
 // is all this needs: a render pass that straddles a change may go out at the old
 // setting, and the next one — a few milliseconds later — will not.
@@ -482,6 +502,7 @@ static OSStatus lc_AudioQueueNewOutputWithDispatchQueue(LCAudioQueueRef *outAQ, 
 
 static OSStatus lc_AudioQueueDispose(LCAudioQueueRef queue, Boolean immediate) {
     lcForgetQueue(queue);
+    LCAudioAwayForgetSound(queue);
     return orig_AudioQueueDispose(queue, immediate);
 }
 
@@ -541,11 +562,78 @@ static void lcRecordCategory(LCCategoryVariant variant, NSString *category, NSSt
     pthread_mutex_unlock(&gCategoryLock);
 }
 
+static id lcSharedSession(void) {
+    Class sessionClass = NSClassFromString(@"AVAudioSession");
+    if(!sessionClass) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(sessionClass, @selector(sharedInstance));
+}
+
+// The session's mute switch, iOS 26 and later. Nil before that.
+static BOOL (*orig_setOutputMutedError)(id, SEL, BOOL, NSError **);
+// What the app itself has it at, to be put back, and what it is at now. The second
+// is kept rather than read back: a change still on its way reads as not made, and
+// taking that for the truth is how a window would be left silent.
+static _Atomic bool gAppMutesSession = false;
+static _Atomic bool gSessionIsMuted = false;
+
+#define LC_SESSION_ATTEMPTS 20
+
+static void lcMuteSession(int attempts) {
+    if(!orig_setOutputMutedError) return;
+    BOOL muted = lcIsMuted() || gAppMutesSession;
+    if(muted == gSessionIsMuted) return;
+    id session = lcSharedSession();
+    if(!session) return;
+    NSError *error = nil;
+    if(orig_setOutputMutedError(session, @selector(setOutputMuted:error:), muted, &error)) {
+        gSessionIsMuted = muted;
+        return;
+    }
+    NSLog(@"[LCAudioMute] turning the session's mute %s failed: %@", muted ? "on" : "off", error);
+    // Silence is had from the gain as well, so nothing is lost if it won't go on:
+    // iOS has no such switch in some modes. Sound is not, so off is asked for until
+    // it is given.
+    if(muted || attempts == 0) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), LCAudioMuteQueue(), ^{
+        lcMuteSession(attempts - 1);
+    });
+}
+
+static BOOL lc_setOutputMutedError(id self, SEL sel, BOOL muted, NSError **error) {
+    gAppMutesSession = muted;
+    BOOL effective = lcIsMuted() ? YES : muted;
+    BOOL succeeded = orig_setOutputMutedError(self, sel, effective, error);
+    if(succeeded) gSessionIsMuted = effective;
+    return succeeded;
+}
+
+// An app that has never set a category is on the default, which mixes with nobody.
+// The first sound from another window would interrupt it while it is muted, and it
+// would come back silent. So the one it is on is taken for one it has set.
+static void lcRecordDefaultCategory(id session) {
+    if(gAppCategoryVariant != LCCategoryVariantNone) return;
+    id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    NSString *category = get(session, @selector(category));
+    NSString *mode = get(session, @selector(mode));
+    NSUInteger options = ((NSUInteger (*)(id, SEL))objc_msgSend)(session, @selector(categoryOptions));
+    pthread_mutex_lock(&gCategoryLock);
+    // Unless it has set one in the meantime.
+    if(gAppCategoryVariant == LCCategoryVariantNone && category && mode) {
+        gAppCategoryVariant = LCCategoryVariantModeOptions;
+        gAppCategory = category;
+        gAppMode = mode;
+        gAppOptions = options;
+    }
+    pthread_mutex_unlock(&gCategoryLock);
+}
+
 // Re-runs the app's own most recent setCategory call, adding or dropping mixing
-// to match the mute state. Called when that state changes; a no-op for an app
-// that has never set a category, which is then still on the default and has had
-// nothing done to it.
+// to match the mute state. Called when that state changes.
 static void lcReapplyCategory(void) {
+    id session = lcSharedSession();
+    if(!session) return;
+    if(lcIsMuted()) lcRecordDefaultCategory(session);
+
     pthread_mutex_lock(&gCategoryLock);
     LCCategoryVariant variant = gAppCategoryVariant;
     NSString *category = gAppCategory;
@@ -555,10 +643,6 @@ static void lcReapplyCategory(void) {
     pthread_mutex_unlock(&gCategoryLock);
 
     if(variant == LCCategoryVariantNone || !category) return;
-    Class sessionClass = NSClassFromString(@"AVAudioSession");
-    if(!sessionClass) return;
-    id session = ((id (*)(id, SEL))objc_msgSend)(sessionClass, @selector(sharedInstance));
-    if(!session) return;
 
     if(lcIsMuted()) {
         category = lcMixableCategory(category);
@@ -973,6 +1057,11 @@ static void lcInstallSessionHooks(void) {
     lcHookMethod(sessionClass, @selector(setCategory:error:), (IMP)lc_setCategoryError, &orig_setCategoryError);
     lcHookMethod(sessionClass, @selector(setCategory:mode:options:error:), (IMP)lc_setCategoryModeOptionsError, &orig_setCategoryModeOptionsError);
     lcHookMethod(sessionClass, @selector(setCategory:mode:routeSharingPolicy:options:error:), (IMP)lc_setCategoryModePolicyOptionsError, &orig_setCategoryModePolicyOptionsError);
+    lcHookMethod(sessionClass, @selector(setOutputMuted:error:), (IMP)lc_setOutputMutedError, &orig_setOutputMutedError);
+    // Muted before the app had an audio session to mute.
+    if(lcIsMuted()) {
+        dispatch_async(LCAudioMuteQueue(), ^{ lcMuteSession(LC_SESSION_ATTEMPTS); });
+    }
 }
 
 static void lcInstallPlaybackHooks(void) {
@@ -1041,6 +1130,7 @@ static void lcInstallHooks(void) {
     lcInstallAudioQueueHooks();
     lcInstallSessionHooks();
     lcInstallPlaybackHooks();
+    LCAudioAwayInstallHooks(gAudioUnitHooksInstalled, gAudioQueueHooksInstalled);
 }
 
 // A guest that links the audio frameworks the usual way has none of them loaded
@@ -1053,9 +1143,15 @@ static void lcAudioImageAdded(const struct mach_header *header, intptr_t slide) 
 
 static NSString *gAckName;
 
-static void lcSetGain(float gain) {
-    if(gain < 0.0f) gain = 0.0f;
-    if(gain > 1.0f) gain = 1.0f;
+// The level the window's own control is at, and whether the guest is out of sight.
+// Two things, so that the control can be used meanwhile and what it is set to is
+// what the guest comes back to. Only used on the queue.
+static float gWindowGain = 1.0f;
+static bool gIsAway = false;
+
+// Returns whether the change was worth reporting.
+static bool lcApplyGain(void) {
+    float gain = gIsAway ? 0.0f : gWindowGain;
     bool wasMuted = lcIsMuted();
     atomic_store_explicit(&gGain, gain, memory_order_relaxed);
     lcApplyGainToQueues(gain);
@@ -1066,7 +1162,18 @@ static void lcSetGain(float gain) {
     // into an audible stutter. Nothing in between changes what the category
     // should be anyway.
     if(wasMuted != lcIsMuted()) {
-        lcReapplyCategory();
+        lcMuteSession(LC_SESSION_ATTEMPTS);
+        if(lcIsMuted()) {
+            lcReapplyCategory();
+        } else {
+            // The primary role is claimed back a moment later. The window this one
+            // takes the screen from is giving it up at the same time, and claimed
+            // before it has, iOS would interrupt that app — which stops its sound,
+            // and an app that doesn't handle it is still silent on its return.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), LCAudioMuteQueue(), ^{
+                lcReapplyCategory();
+            });
+        }
     }
 
     // A drag arrives as a hundred of these a second. Reporting each one means a
@@ -1075,7 +1182,7 @@ static void lcSetGain(float gain) {
     // felt on the thing being dragged. Only movement worth reading is reported.
     static float lastReportedGain = -1.0f;
     if(lastReportedGain >= 0.0f && wasMuted == lcIsMuted() && fabsf(gain - lastReportedGain) < 0.1f) {
-        return;
+        return false;
     }
     lastReportedGain = gain;
 
@@ -1086,16 +1193,31 @@ static void lcSetGain(float gain) {
           (unsigned long)lcRegisteredObjects(gAudioPlayers).count, (unsigned long)lcRegisteredObjects(gPlayers).count,
           (unsigned long)lcRegisteredObjects(gMixerNodes).count, (unsigned long)lcRegisteredObjects(gPlayerNodes).count,
           (unsigned long)lcRegisteredObjects(gSampleBufferRenderers).count, (unsigned long)lcRegisteredObjects(gWebViews).count);
+    return true;
+}
 
+static void lcSetGain(float gain) {
+    if(gain < 0.0f) gain = 0.0f;
+    if(gain > 1.0f) gain = 1.0f;
+    gWindowGain = gain;
     // Tells the host the message landed. Without it a silent failure is
     // ambiguous — a dead channel and an audio path nothing here covers look
     // exactly the same from the other side.
-    if(gAckName) notify_post(gAckName.UTF8String);
+    if(lcApplyGain() && gAckName) notify_post(gAckName.UTF8String);
 }
 
-void LCAudioMuteInit(NSString *dataUUID) {
-    if(dataUUID.length == 0) return;
+void LCAudioMuteSetAway(BOOL away) {
+    if(gIsAway == away) return;
+    gIsAway = away;
+    lcApplyGain();
+}
 
+void LCAudioMuteInstall(void) {
+    if(gRegistryLock) {
+        // For what LCAudioAway has to add, which is asked for after this ran once.
+        lcInstallHooks();
+        return;
+    }
     gRegistryLock = [NSLock new];
     gAudioPlayers = [NSHashTable weakObjectsHashTable];
     gPlayers = [NSHashTable weakObjectsHashTable];
@@ -1106,6 +1228,11 @@ void LCAudioMuteInit(NSString *dataUUID) {
 
     lcInstallHooks();
     _dyld_register_func_for_add_image(lcAudioImageAdded);
+}
+
+void LCAudioMuteInit(NSString *dataUUID) {
+    if(dataUUID.length == 0) return;
+    LCAudioMuteInstall();
 
     // A fixed literal prefix, not the app group id: the host and the guest are
     // separate processes each deriving that id for themselves, from entitlements
@@ -1114,10 +1241,7 @@ void LCAudioMuteInit(NSString *dataUUID) {
     NSString *base = [NSString stringWithFormat:@"com.kdt.livecontainer.mute.%@", dataUUID];
     gAckName = [base stringByAppendingString:@".ack"];
 
-    // Not the main queue. A guest that runs its own frame loop can leave the main
-    // queue drained rarely or, mid-hang, never — and a mute that waits on the app
-    // being responsive is a mute that fails exactly when it is wanted.
-    dispatch_queue_t queue = dispatch_queue_create("com.kdt.livecontainer.audiomute", DISPATCH_QUEUE_SERIAL);
+    dispatch_queue_t queue = LCAudioMuteQueue();
     static int muteToken, unmuteToken, volumeToken;
 
     // A level needs a payload, which a notification name cannot carry, so the

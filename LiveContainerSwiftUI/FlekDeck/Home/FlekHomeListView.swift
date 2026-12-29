@@ -32,6 +32,11 @@ struct FlekHomeListView<Menu: View>: View {
     /// Observed for the built-in apps' badges, so the Settings count comes and
     /// goes with the certificate as it does on the grid.
     @EnvironmentObject private var sharedModel: SharedModel
+    /// And for the updates: the Installer's count, and the update badge on an
+    /// app that asked for one.
+    @ObservedObject private var appUpdates = FlekAppUpdates.shared
+    /// And for an update's progress, drawn over its app's icon.
+    @ObservedObject private var installQueue = LCInstallQueue.shared
 
     @State private var draggedItem: FlekHomeItem?
     /// Whether the drag layer is mounted. Set true a beat after entering edit
@@ -135,6 +140,7 @@ struct FlekHomeListView<Menu: View>: View {
             showsSingleBadge: singleBadge(for: item),
             showsJITBadge: jitBadge(for: item),
             notificationCount: notificationCount(for: item),
+            showsUpdateBadge: updateBadge(for: item),
             isEditing: isEditing,
             editBadge: item.editBadge,
             onDelete: { onDelete(item) },
@@ -196,6 +202,7 @@ struct FlekHomeListView<Menu: View>: View {
             showsSingleBadge: singleBadge(for: item),
             showsJITBadge: jitBadge(for: item),
             notificationCount: notificationCount(for: item),
+            showsUpdateBadge: updateBadge(for: item),
             isEditing: true,
             editBadge: item.editBadge,
             onDelete: { onDelete(item) },
@@ -234,13 +241,31 @@ struct FlekHomeListView<Menu: View>: View {
         return 0
     }
 
+    private func updateBadge(for item: FlekHomeItem) -> Bool {
+        if case .installed(let app) = item {
+            return appUpdates.showsIconBadge(for: app) && updateShown(on: app) == nil
+        }
+        return false
+    }
+
+    /// The install over the app's icon, an update or another install that
+    /// replaces it: one under way, or one that failed and hasn't been tapped yet.
+    private func updateShown(on app: LCAppModel) -> InstallItem? {
+        app.appInfo.relativeBundlePath.flatMap { installQueue.installShown(on: $0) }
+    }
+
     @ViewBuilder
     private func iconView(for item: FlekHomeItem) -> some View {
         switch item {
         case .defaultApp(let kind):
             Image(kind.iconAssetName).resizable().scaledToFill()
         case .installed(let app):
-            Image(uiImage: app.appInfo.iconIsDarkIcon(darkModeIcon)).resizable().scaledToFill()
+            if let update = updateShown(on: app) {
+                FlekInstallIcon(state: update.installState, size: 68, corner: 15,
+                                image: app.appInfo.iconIsDarkIcon(darkModeIcon))
+            } else {
+                FlekListAppIcon(app: app, image: app.appInfo.iconIsDarkIcon(darkModeIcon))
+            }
         case .installing, .placeholder:
             Color.clear
         }
@@ -269,6 +294,25 @@ struct FlekHomeListView<Menu: View>: View {
 
 }
 
+/// An installed app's icon in the list, and over it the sign of FlekJIT's
+/// search while a launch of the app waits on it. Watches the app, which the
+/// list itself does not.
+private struct FlekListAppIcon: View {
+    @ObservedObject var app: LCAppModel
+    let image: UIImage
+
+    var body: some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFill()
+            .overlay {
+                if app.isLookingForJIT {
+                    FlekJITSearchSign(size: 68)
+                }
+            }
+    }
+}
+
 /// Tuning knob for the list row surface. Matches the value `flekGlassCard`
 /// passes on the grid, so rows and cards read as the same material.
 enum FlekHomeListRow {
@@ -285,6 +329,9 @@ struct FlekAppRow<Icon: View>: View {
     var showsJITBadge: Bool = false
     /// The red count on the icon's corner; 0 draws none.
     var notificationCount: Int = 0
+    /// The red badge with an arrow, in the same corner: an update of the app
+    /// is waiting, and its settings ask for the badge.
+    var showsUpdateBadge: Bool = false
     var isEditing: Bool = false
     var editBadge: FlekEditBadge = .remove
     var onDelete: () -> Void
@@ -312,6 +359,9 @@ struct FlekAppRow<Icon: View>: View {
                 .overlay(alignment: .topTrailing) {
                     if notificationCount > 0 {
                         FlekNotificationBadge(count: notificationCount)
+                            .offset(x: 8, y: -8)
+                    } else if showsUpdateBadge {
+                        FlekUpdateBadge()
                             .offset(x: 8, y: -8)
                     }
                 }
@@ -392,6 +442,21 @@ struct FlekNotificationBadge: View {
             .padding(.horizontal, height / 4)
             .frame(minWidth: height, minHeight: height)
             .background(Capsule().fill(Color.red))
+    }
+}
+
+/// The red badge with an arrow in place of a count, on an app whose update the
+/// user asked to see on its icon (FlekAppUpdates), for the list's icons. The
+/// grid draws the same badge in UIKit, in `LCSpringboardIconCell`.
+struct FlekUpdateBadge: View {
+    var height: CGFloat = 24
+
+    var body: some View {
+        Image(systemName: "arrow.down")
+            .font(.system(size: (height * 12 / 24).rounded(), weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: height, height: height)
+            .background(Circle().fill(Color.red))
     }
 }
 

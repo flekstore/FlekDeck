@@ -36,8 +36,7 @@ struct FlekCertificateUnavailableView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Text("lc.flek.certUnavailable.title".loc)
-                        .font(.headline)
+                    FlekBarTitle("lc.flek.certUnavailable.title".loc)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {

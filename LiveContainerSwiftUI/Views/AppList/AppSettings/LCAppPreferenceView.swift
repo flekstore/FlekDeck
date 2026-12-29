@@ -243,11 +243,11 @@ struct AppPreferencePageView : View {
         var children : [AnyView] = []
         self.preferencePlistURL = preferencePlistURL
         guard let dict = NSMutableDictionary(contentsOf: preferencePlistURL) else {
-            errorInfo = "Failed to load preference."
+            errorInfo = "lc.flek.preferences.loadFailed".loc
             return
         }
         guard let items = dict["PreferenceSpecifiers"] as? [[String:Any]] else {
-            errorInfo = "Failed to load preference."
+            errorInfo = "lc.flek.preferences.loadFailed".loc
             return
         }
         let suiteName = dict["ApplicationGroupContainerIdentifier"] as? String ?? bundleId

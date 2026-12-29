@@ -115,10 +115,10 @@ class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
             if (200...299).contains(statusCode) {
                 completeCallback(location, nil)
             } else {
-                completeCallback(nil, NSError(domain: "", code: statusCode, userInfo: [NSLocalizedDescriptionKey: "HTTP Error: \(statusCode)"]))
+                completeCallback(nil, NSError(domain: "", code: statusCode, userInfo: [NSLocalizedDescriptionKey: "lc.flek.download.httpError %lld".localizeWithFormat(statusCode)]))
             }
         } else {
-            completeCallback(nil, NSError(domain: "", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid response"]))
+            completeCallback(nil, NSError(domain: "", code: -1, userInfo: [NSLocalizedDescriptionKey: "lc.flek.download.invalidResponse".loc]))
         }
     }
     

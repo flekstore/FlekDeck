@@ -21,11 +21,15 @@ struct LCTabView: View {
     @State private var didFailBlockedStatusCheck = false
     @State private var didRunPostGateStartup = false
     @State private var isVerifyingAccess = false
-    @State private var accessVerificationFailureMessage = "Please check your internet connection and try again."
-    @State private var blockedReason = "Unavailable"
-    @State private var blockedMessage = "Your access has been limited by the service."
+    @State private var accessVerificationFailureMessage = "lc.flek.access.checkConnection".loc
+    @State private var blockedReason = "lc.flek.access.unavailable".loc
+    @State private var blockedMessage = "lc.flek.access.limited".loc
     @AppStorage("FSEncryptedUDID") private var encryptedUDID: String = ""
-    
+    /// The language screen of a new FlekDeck, in front of everything else
+    /// until a language is picked. Asked before `.task` below marks FlekDeck as
+    /// set up (FlekLanguageWelcomeView.swift).
+    @State private var showsLanguageWelcome = FlekLanguageWelcome.isDue()
+
     @EnvironmentObject var sharedModel : SharedModel
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @State var shouldToggleMainWindowOpen = false
@@ -39,7 +43,16 @@ struct LCTabView: View {
     
     var body: some View {
         Group {
-            if !hasCheckedBlockedStatus {
+            if showsLanguageWelcome {
+                // The home screen is drawn only after it, so that it is drawn
+                // in the language picked.
+                FlekLanguageWelcomeView {
+                    withAnimation(.easeInOut(duration: 0.35)) {
+                        showsLanguageWelcome = false
+                    }
+                }
+                .transition(.opacity)
+            } else if !hasCheckedBlockedStatus {
                 ZStack {
                     Color.black.ignoresSafeArea()
                     ProgressView()
@@ -102,6 +115,9 @@ struct LCTabView: View {
             }
         }
         .task {
+            // Before the line below marks FlekDeck as set up, which would
+            // make a first install look like an update.
+            FlekWhatsNew.shared.noteStart()
             setupInitialRepositoriesIfNeeded()
             Task { await MultiRepoSearchModel.prefetchAllRepos() }
             Task { await FlekUDIDProfile.collectUDID() }
@@ -111,6 +127,12 @@ struct LCTabView: View {
             // Mobile Data that the FlekJIT shortcut switched off for a launch
             // which never got as far as switching it back on.
             FlekMobileDataShortcut.shared.turnMobileDataBackOn()
+            // The VPN goes off once JIT is on for an app in a window.
+            FlekJITVPNWatch.shared.start()
+            // Newer releases of the apps FlekSt0re installed, and of FlekDeck
+            // where it is from there too, at most daily.
+            FlekAppUpdates.shared.checkIfDue()
+            FlekSelfUpdate.shared.checkIfDue()
             await verifyAccess()
         }
         .onReceive(pub) { out in
@@ -151,6 +173,10 @@ struct LCTabView: View {
             Task {
                 await FlekPremium.confirmPendingPurchase()
             }
+            // Like the access check, at most once a day: every other return
+            // to the app asks nothing.
+            FlekAppUpdates.shared.checkIfDue()
+            FlekSelfUpdate.shared.checkIfDue()
         }
         .onOpenURL { url in
             dispatchURL(url: url)
@@ -298,7 +324,7 @@ struct LCTabView: View {
         
         let task = SecTaskCreateFromSelf(nil)
         guard let value = SecTaskCopyValueForEntitlement(task, "application-identifier" as CFString, nil), let appIdentifier = value.takeRetainedValue() as? String else {
-            errorInfo = "Unable to determine application-identifier"
+            errorInfo = "lc.flek.error.noAppIdentifier".loc
             errorShow = true
             return
         }
@@ -329,9 +355,13 @@ struct LCTabView: View {
         }
     }
     
+    /// Set on FlekDeck's first start, by every version: FlekWhatsNew reads it
+    /// to tell an update from a first install.
+    static let didSetupRepositoriesKey = "DidSetupDefaultRepositories"
+
     private func setupInitialRepositoriesIfNeeded() {
-        let didSetupKey = "DidSetupDefaultRepositories"
-        
+        let didSetupKey = Self.didSetupRepositoriesKey
+
         guard !UserDefaults.standard.bool(forKey: didSetupKey) else {
             return
         }
@@ -448,11 +478,11 @@ struct LCTabView: View {
             }
         case .unreachable:
             await MainActor.run {
-                applyVerificationFailure("Please check your internet connection and try again.")
+                applyVerificationFailure("lc.flek.access.checkConnection".loc)
             }
         case .serviceError:
             await MainActor.run {
-                applyVerificationFailure("FlekSt0re is temporarily unavailable. Please try again in a few minutes.")
+                applyVerificationFailure("lc.flek.access.serviceUnavailable".loc)
             }
         }
     }
@@ -494,7 +524,7 @@ struct LCTabView: View {
     private func applyAccessGranted() {
         isBlocked = false
         didFailBlockedStatusCheck = false
-        accessVerificationFailureMessage = "Please check your internet connection and try again."
+        accessVerificationFailureMessage = "lc.flek.access.checkConnection".loc
         hasCheckedBlockedStatus = true
     }
 
@@ -545,14 +575,14 @@ struct LCTabView: View {
 
     private func formatBanReason(_ rawReason: String?) -> String {
         let trimmed = rawReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmed.isEmpty else { return "Unavailable" }
+        guard !trimmed.isEmpty else { return "lc.flek.access.unavailable".loc }
 
         return trimmed.replacingOccurrences(of: "_", with: " ").capitalized
     }
 
     private func formatBanMessage(_ rawMessage: String?) -> String {
         let trimmed = rawMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !trimmed.isEmpty else { return "Your access has been limited by the service." }
+        guard !trimmed.isEmpty else { return "lc.flek.access.limited".loc }
 
         return trimmed
     }
@@ -576,7 +606,7 @@ struct LCTabView: View {
         }
         
         guard let bookmark = LCUtils.bookmark(for: LCPath.docPath) else {
-            errorInfo = "Failed to create bookmark for Documents folder?"
+            errorInfo = "lc.flek.error.documentsBookmark".loc
             errorShow = true
             return
         }
@@ -596,7 +626,7 @@ private struct AccessVerificationFailedView: View {
                     .font(.system(size: 40, weight: .bold))
                     .foregroundStyle(.yellow)
 
-                Text("Unable to verify access")
+                Text("lc.flek.access.verifyFailed".loc)
                     .font(.title2.bold())
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
@@ -607,7 +637,7 @@ private struct AccessVerificationFailedView: View {
                     .multilineTextAlignment(.center)
 
                 Button(action: onRetry) {
-                    Text("Retry")
+                    Text("lc.flek.access.retry".loc)
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)

@@ -10,6 +10,7 @@
 @property(nonatomic) NSString *dataUUID;
 @property(nonatomic) NSNumber *volumeToken;
 @property(nonatomic) NSNumber *ackToken;
+@property(nonatomic) NSNumber *presenceToken;
 @property(nonatomic) float volumeBeforeMute;
 @end
 
@@ -92,6 +93,22 @@
     }
 }
 
+- (void)setPresence:(LCGuestPresence)presence {
+    // The first is always sent. The state outlives a window closed a moment ago, and
+    // one opened for the same app would begin with where that one was.
+    if(self.presenceToken && presence == _presence) return;
+    _presence = presence;
+
+    NSString *name = [self.baseName stringByAppendingString:@".presence"];
+    if(!self.presenceToken) {
+        int token = 0;
+        if(notify_register_check(name.UTF8String, &token) != NOTIFY_STATUS_OK) return;
+        self.presenceToken = @(token);
+    }
+    notify_set_state(self.presenceToken.intValue, (uint64_t)presence);
+    notify_post(name.UTF8String);
+}
+
 - (void)observeAcknowledgements {
     if(self.ackToken) return;
     NSString *ackName = [self.baseName stringByAppendingString:@".ack"];
@@ -116,6 +133,10 @@
     if(self.volumeToken) {
         notify_cancel(self.volumeToken.intValue);
         self.volumeToken = nil;
+    }
+    if(self.presenceToken) {
+        notify_cancel(self.presenceToken.intValue);
+        self.presenceToken = nil;
     }
 }
 

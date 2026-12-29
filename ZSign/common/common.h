@@ -1,5 +1,9 @@
 #pragma once
 
+// OpenSSL's macros name the file they are used in, by its full path: without this
+// the library would carry the home folder of whoever built FlekDeck.
+#define OPENSSL_NO_FILENAMES
+
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>

@@ -53,9 +53,6 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
         MultitaskManager.beginFlushingGuestsWhenBackgrounded()
 
         let fm = FileManager()
-        var tempAppDataFolderNames : [String] = []
-        var tempTweakFolderNames : [String] = []
-        
         var tempApps: [LCAppModel] = []
         var tempArm32EmuApps: [LCAppModel] = []
         var tempHiddenApps: [LCAppModel] = []
@@ -72,14 +69,16 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
                 appDirs = try fm.contentsOfDirectory(atPath: LCPath.bundlePath.path)
             }
             for model in Self.loadApps(appDirs, in: LCPath.bundlePath, isShared: false) {
-                if model.appInfo.isHidden {
+                // An emulator runs 32-bit apps and is nothing to open by itself:
+                // kept off the home screen, under Settings → Launch Behavior
+                // instead (see Flek32BitSupport).
+                if model.appInfo.is32bitEmulator {
+                    tempArm32EmuApps.append(model)
+                } else if model.appInfo.isHidden {
                     tempHiddenApps.append(model)
                 } else {
                     tempApps.append(model)
                     tempURLSchemes?.formUnion(model.appInfo.urlSchemes() as! [String])
-                }
-                if model.appInfo.is32bitEmulator {
-                    tempArm32EmuApps.append(model)
                 }
             }
             if LCPath.lcGroupDocPath != LCPath.docPath {
@@ -90,17 +89,36 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
                     appDirsShared = try fm.contentsOfDirectory(atPath: LCPath.lcGroupBundlePath.path)
                 }
                 for model in Self.loadApps(appDirsShared, in: LCPath.lcGroupBundlePath, isShared: true) {
-                    if model.appInfo.isHidden {
+                    if model.appInfo.is32bitEmulator {
+                        tempArm32EmuApps.append(model)
+                    } else if model.appInfo.isHidden {
                         tempHiddenApps.append(model)
                     } else {
                         tempApps.append(model)
                         tempURLSchemes?.formUnion(model.appInfo.urlSchemes() as! [String])
                     }
-                    if model.appInfo.is32bitEmulator {
-                        tempArm32EmuApps.append(model)
-                    }
                 }
             }
+        } catch {
+            NSLog("[LC] error:\(error)")
+        }
+        
+        DataManager.shared.model.apps = tempApps
+        DataManager.shared.model.arm32EmuApps = tempArm32EmuApps
+        DataManager.shared.model.hiddenApps = tempHiddenApps
+        if let tempURLSchemes {
+            UserDefaults.lcShared().set(Array(tempURLSchemes), forKey: "LCGuestURLSchemes")
+        }
+        Task {
+            await Self.initMiscellaneous()
+        }
+    }
+    private static func initMiscellaneous() async {
+        let fm = FileManager()
+        var tempAppDataFolderNames : [String] = []
+        var tempTweakFolderNames : [String] = []
+
+        do {
             // load document folders
             try fm.createDirectory(at: LCPath.dataPath, withIntermediateDirectories: true)
             let dataDirs = try fm.contentsOfDirectory(atPath: LCPath.dataPath.path)
@@ -127,14 +145,8 @@ struct LiveContainerSwiftUIApp : SwiftUI.App {
             NSLog("[LC] error:\(error)")
         }
         
-        DataManager.shared.model.apps = tempApps
-        DataManager.shared.model.arm32EmuApps = tempArm32EmuApps
-        DataManager.shared.model.hiddenApps = tempHiddenApps
         DataManager.shared.model.appDataFolderNames = tempAppDataFolderNames
         DataManager.shared.model.tweakFolderNames = tempTweakFolderNames
-        if let tempURLSchemes {
-            UserDefaults.lcShared().set(Array(tempURLSchemes), forKey: "LCGuestURLSchemes")
-        }
     }
     
     /// The apps in one Applications folder, in folder order.

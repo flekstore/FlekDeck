@@ -20,7 +20,7 @@ struct AccessBlockedView: View {
                         .font(.system(size: 52, weight: .semibold))
                         .foregroundStyle(.red)
 
-                    Text("Access blocked")
+                    Text("lc.flek.access.blocked".loc)
                         .font(.system(size: 40, weight: .bold, design: .rounded))
                         .foregroundStyle(.white)
                         .multilineTextAlignment(.center)
@@ -28,7 +28,7 @@ struct AccessBlockedView: View {
                         .lineLimit(2)
 
                     VStack(alignment: .leading, spacing: 16) {
-                        Text("Reason: \(reason)")
+                        Text("lc.flek.access.reason %@".localizeWithFormat(reason))
                             .font(.title3.bold())
                             .foregroundStyle(.white)
 

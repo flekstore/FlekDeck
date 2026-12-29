@@ -419,6 +419,64 @@ static void LCRecoverLegacyStagedCopies(NSURL *appGroupLC, NSURL *docURL) {
     LCSweepStagingTrash(appGroupLC);
 }
 
++ (NSURL *)stagedContainerForStartOf:(NSString *)dataUUID inWindow:(BOOL)inWindow holder:(NSUUID *)holder {
+    NSURL *appGroupPath = [LCSharedUtils appGroupPath];
+    if(!appGroupPath || dataUUID.length == 0) {
+        return nil;
+    }
+    NSURL *appGroupLC = [appGroupPath URLByAppendingPathComponent:@"LiveContainer"];
+    NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
+    NSURL *stagedData = [LCStagingRootURL(appGroupLC) URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];
+    NSURL *localData = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];
+    __block NSURL *held = nil;
+    dispatch_sync(LCStagingQueue(), ^{
+        if(![NSFileManager.defaultManager fileExistsAtPath:stagedData.path]) {
+            return;
+        }
+        // A window that has just restarted its app may not be gone yet, as in
+        // LCStageAppToAppGroup. One still running on the copy keeps it.
+        for(int i = 0; inWindow && i < 40 && LCContainerIsInUse(dataUUID); i++) {
+            usleep(100 * 1000);
+        }
+        if(LCContainerIsInUse(dataUUID)) {
+            return;
+        }
+        NSMutableDictionary<NSString *, NSUUID *> *owners = LCStagedContainerOwners();
+        if(inWindow && owners[dataUUID]) {
+            // The copy LCStageAppToAppGroup will run the new window on. Its
+            // pending put-back now finds another owner and leaves it be.
+            owners[dataUUID] = holder;
+            held = stagedData;
+            return;
+        }
+        // What LCStageAppToAppGroup, or a single-mode start
+        // (+settleStagedContainer:), would do with it next.
+        [owners removeObjectForKey:dataUUID];
+        LCReclaimStagedContainer(stagedData, localData, appGroupLC);
+        LCSweepStagingTrash(appGroupLC);
+    });
+    return held;
+}
+
++ (void)releaseStagedContainer:(NSString *)dataUUID holder:(NSUUID *)holder {
+    NSURL *appGroupPath = [LCSharedUtils appGroupPath];
+    if(!appGroupPath || dataUUID.length == 0) {
+        return;
+    }
+    NSURL *appGroupLC = [appGroupPath URLByAppendingPathComponent:@"LiveContainer"];
+    NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
+    NSURL *stagedData = [LCStagingRootURL(appGroupLC) URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];
+    NSURL *localData = [docURL URLByAppendingPathComponent:[NSString stringWithFormat:@"Data/Application/%@", dataUUID]];
+    dispatch_async(LCStagingQueue(), ^{
+        // Taken over by the window it was held for, which settles it when it
+        // closes. Otherwise it waits for a window as long as a closed one's does.
+        if(![LCStagedContainerOwners()[dataUUID] isEqual:holder]) {
+            return;
+        }
+        LCSchedulePutBack(dataUUID, holder, stagedData, localData, appGroupLC);
+    });
+}
+
 @end
 
 @interface AppSceneViewController()
@@ -428,6 +486,9 @@ static void LCRecoverLegacyStagedCopies(NSURL *appGroupLC, NSURL *docURL) {
 @property bool isNativeWindow;
 @property NSUUID* identifier;
 @property bool stagedToAppGroup;
+// Whether the scene this window is in has gone to the background. Noted as it
+// happens: asked on the way back, a scene still says it is there.
+@property(nonatomic) BOOL isHostLeft;
 // Identifies this window's staging of its container; see LCStagedContainerOwners.
 @property NSUUID *stagingOwner;
 @end
@@ -507,6 +568,7 @@ static UIDeviceOrientation LCDeviceOrientationForInterface(UIInterfaceOrientatio
     self.scaleRatio = 1.0;
     self.isAppTerminationCleanUpCalled = false;
     self.isNativeWindow = [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode" ] == 1;
+    [self beginTellingGuestWhereItIs];
     
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -565,6 +627,8 @@ static UIDeviceOrientation LCDeviceOrientationForInterface(UIInterfaceOrientatio
         NSDictionary *guestInfo = [NSDictionary dictionaryWithContentsOfFile:[bundle.bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]];
         if([guestInfo[@"isJITNeeded"] boolValue]) {
             [LCSharedUtils startBuiltInVPNWithCompletionHandler:nil];
+            // For the VPN to be turned off again once JIT is on (FlekJITVPNWatch).
+            [NSNotificationCenter.defaultCenter postNotificationName:@"LCBuiltInJITWindowStarting" object:nil];
         }
     }
     
@@ -659,7 +723,7 @@ static UIDeviceOrientation LCDeviceOrientationForInterface(UIInterfaceOrientatio
                 [self setUpAppPresenter];
             });
         } else {
-            NSError* error = [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{NSLocalizedDescriptionKey: @"Failed to start app. Child process has unexpectedly crashed"}];
+            NSError* error = [NSError errorWithDomain:@"LiveProcess" code:2 userInfo:@{NSLocalizedDescriptionKey: @"lc.flek.launch.childCrashed".loc}];
             [delegate appSceneVC:self didInitializeWithError:error];
         }
     }];
@@ -1245,7 +1309,16 @@ static UIDeviceOrientation LCDeviceOrientationForInterface(UIInterfaceOrientatio
     // The guest has its video layer out of its own tree for as long as the window
     // is floating, so it has to be told the moment that is over — including when
     // PiP was ended by the PiP window's own buttons, which the app never sees.
+    //
+    // Told as well whether FlekDeck is in the background, because the guest is
+    // about to be sent there too (-setBackgroundNotificationEnabled:). From in
+    // there that looks like the user leaving, which is when it floats its video.
     NSString *name = [NSString stringWithFormat:@"com.kdt.livecontainer.pip.%@.ended", self.dataUUID];
+    int token = 0;
+    if(notify_register_check(name.UTF8String, &token) == NOTIFY_STATUS_OK) {
+        notify_set_state(token, self.isHostAway ? 1 : 0);
+        notify_cancel(token);
+    }
     notify_post(name.UTF8String);
 }
 
@@ -1306,8 +1379,6 @@ static UIDeviceOrientation LCDeviceOrientationForInterface(UIInterfaceOrientatio
     }
 }
 
-// Created on first use rather than at init: a window that is never touched
-// never registers a notification token, and most never are.
 - (LCGuestVolume *)audio {
     if(!_audio) {
         _audio = [[LCGuestVolume alloc] initWithDataUUID:self.dataUUID];
@@ -1315,13 +1386,77 @@ static UIDeviceOrientation LCDeviceOrientationForInterface(UIInterfaceOrientatio
     return _audio;
 }
 
+// Where this window is decides whether its app may be heard, which only the guest
+// can act on (LCAudioAway). The dock knows what is in front, and FlekDeck's own scene
+// says when all of it is left.
+
+- (void)beginTellingGuestWhereItIs {
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(hostSceneDidEnterBackground:) name:UISceneDidEnterBackgroundNotification object:nil];
+    [center addObserver:self selector:@selector(hostSceneWillEnterForeground:) name:UISceneWillEnterForegroundNotification object:nil];
+    [self tellGuestWhereItIs];
+}
+
+- (void)hostSceneDidEnterBackground:(NSNotification *)note {
+    // On an iPad FlekDeck can have more than one.
+    if(note.object != self.view.window.windowScene) return;
+    _isHostLeft = YES;
+    [self tellGuestWhereItIs];
+}
+
+- (void)hostSceneWillEnterForeground:(NSNotification *)note {
+    // Taken from any scene by a window that is in none: a guest wrongly heard is a
+    // nuisance, one wrongly silent looks broken.
+    UIWindowScene *scene = self.view.window.windowScene;
+    if(scene && note.object != scene) return;
+    _isHostLeft = NO;
+    [self tellGuestWhereItIs];
+}
+
+- (void)setIsPutAway:(BOOL)isPutAway {
+    _isPutAway = isPutAway;
+    [self tellGuestWhereItIs];
+}
+
+- (void)setIsHostReturning:(BOOL)isHostReturning {
+    _isHostReturning = isHostReturning;
+    // As good as back: the float may end before FlekDeck gets there, and the guest
+    // would fall silent for that moment.
+    if(isHostReturning) _isHostLeft = NO;
+}
+
+- (void)tellGuestWhereItIs {
+    if(self.isAppTerminationCleanUpCalled) return;
+    if(_isHeldInFront) {
+        self.audio.presence = LCGuestPresenceFront;
+    } else if(_isHostLeft) {
+        self.audio.presence = LCGuestPresenceLeft;
+    } else {
+        self.audio.presence = _isPutAway ? LCGuestPresencePutAway : LCGuestPresenceFront;
+    }
+}
+
+/// Whether FlekDeck is in the background and not on its way out of it.
+- (BOOL)isHostAway {
+    return !self.isHostReturning &&
+           self.view.window.windowScene.activationState == UISceneActivationStateBackground;
+}
+
 - (void)setBackgroundNotificationEnabled:(bool)enabled {
+    _isHeldInFront = !enabled;
+    [self tellGuestWhereItIs];
     if(self.usesHostingControllerAPI) {
         /// Issue with new API: FBSSceneObserver takes priority over to send UIApplicationWillResignActiveNotification regressed #942,
         /// so here we make it foreground (UIApplicationDidBecomeActiveNotification) again.
+        ///
+        /// Except for a guest let go while FlekDeck is in the background, which is
+        /// what closing a floating video from the home screen does. iOS passes on
+        /// only a change of FlekDeck's state, and that change is long past, so a
+        /// guest left in front here would play on with nothing of it on screen.
+        BOOL inFront = !enabled || !self.isHostAway;
         [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            settings.foreground = YES;
-            settings.deactivationReasons = 0;
+            settings.foreground = inFront;
+            if(inFront) settings.deactivationReasons = 0;
         }];
         return;
     }

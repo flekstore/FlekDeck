@@ -858,8 +858,9 @@ struct FlekGeneralView<JITPage: View>: View {
         }
         if let date = DateFormatter.deviceServiceDate(from: end) {
             let formatter = DateFormatter()
-            formatter.dateFormat = "yyyy-MM-dd"
-            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.dateStyle = .medium
+            formatter.timeStyle = .none
+            formatter.locale = .current
             return formatter.string(from: date)
         }
         return end.split(separator: " ").first.map(String.init)

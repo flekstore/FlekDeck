@@ -102,6 +102,7 @@ struct LaunchAppExtension: AppIntent {
         if normalizedLaunchScheme == "sidestore" {
             lcSharedDefaults.set("flekdeck", forKey: "LCLaunchExtensionScheme")
             lcSharedDefaults.set("builtinSideStore", forKey: "LCLaunchExtensionBundleID")
+            lcSharedDefaults.removeObject(forKey: "LCLaunchExtensionLaunchURL")
             lcSharedDefaults.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
             try await openURL(launchOptions: ["url": launchURL])
             return .result()
@@ -113,6 +114,7 @@ struct LaunchAppExtension: AppIntent {
 
         var bundleId: String? = nil
         var containerName: String? = nil
+        var linkToOpen: String? = nil
         var forceJIT: Bool = false
         guard var components = URLComponents(url: launchURL, resolvingAgainstBaseURL: false) else {
             throw LaunchAppExtensionError("URLComponents failed to initialize.")
@@ -129,6 +131,12 @@ struct LaunchAppExtension: AppIntent {
                 } else if forceJIT1 == "false" {
                     forceJIT = false
                 }
+            } else if queryItem.name == "open-url",
+                      let encodedLink = queryItem.value,
+                      let linkData = Data(base64Encoded: encodedLink),
+                      let link = String(data: linkData, encoding: .utf8),
+                      URL(string: link) != nil {
+                linkToOpen = link
             }
         }
         guard let bundleId else {
@@ -215,6 +223,10 @@ struct LaunchAppExtension: AppIntent {
             lcSharedDefaults.set(schemeToLaunch, forKey: "LCLaunchExtensionScheme")
             lcSharedDefaults.set(bundleId, forKey: "LCLaunchExtensionBundleID")
             lcSharedDefaults.set(containerName, forKey: "LCLaunchExtensionContainerName")
+            // A start from these keys goes straight to the app, which throws the
+            // launch URL away along with the link in it. Set even when there is
+            // none, so that one left from an earlier launch isn't opened instead.
+            lcSharedDefaults.set(linkToOpen, forKey: "LCLaunchExtensionLaunchURL")
             lcSharedDefaults.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
         }
 

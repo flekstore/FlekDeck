@@ -35,6 +35,7 @@
 #import <os/lock.h>
 
 #import "Tweaks.h"
+#import "../Localization.h"
 
 // Contacts is looked up by name rather than imported, so that LiveContainer does
 // not link it into every guest. Only an app that loads Contacts itself gets the
@@ -104,7 +105,7 @@ static NSError *lcNotGrantedError(void) {
     NSString * __unsafe_unretained const *domain = (NSString * __unsafe_unretained const *)dlsym(RTLD_DEFAULT, "CNErrorDomain");
     return [NSError errorWithDomain:(domain && *domain) ? *domain : @"CNErrorDomain"
                                code:kLCErrorCodeAuthorizationDenied
-                           userInfo:@{NSLocalizedDescriptionKey: @"Access Denied"}];
+                           userInfo:@{NSLocalizedDescriptionKey: @"lc.flek.guest.contactsDenied".loc}];
 }
 
 // `hostAsked` is whether the host put the question to iOS: an answer arrived, or

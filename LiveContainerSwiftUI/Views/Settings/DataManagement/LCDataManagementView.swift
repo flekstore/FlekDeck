@@ -34,9 +34,9 @@ struct LCDataManagementView : View {
     
     init() {
         _folderPaths = State(initialValue: [
-            LCFolderPath(path: LCPath.docPath, desc: "Private Container"),
-            LCFolderPath(path: LCPath.lcGroupDocPath, desc: "App Group Container"),
-            LCFolderPath(path: Bundle.main.bundleURL, desc: "FlekDeck Bundle"),
+            LCFolderPath(path: LCPath.docPath, desc: "lc.flek.dataManagement.privateContainer".loc),
+            LCFolderPath(path: LCPath.lcGroupDocPath, desc: "lc.flek.dataManagement.appGroupContainer".loc),
+            LCFolderPath(path: Bundle.main.bundleURL, desc: "lc.flek.dataManagement.flekDeckBundle".loc),
         ])
     }
     

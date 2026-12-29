@@ -25,6 +25,9 @@ extension NSNotification.Name {
     /// Posted when Personalization's Bar Position changes, so a bar up over an app
     /// moves into or out of the side column at once.
     static let multitaskBarPositionChanged = NSNotification.Name("MultitaskBarPositionChanged")
+    /// Posted when a built-in page has been given one side of the screen, or all of
+    /// it back, for a page that places its own controls along the bottom.
+    static let multitaskPageFrameChanged = NSNotification.Name("MultitaskPageFrameChanged")
     /// Posted by a guest window once its app is drawing its own content, which is
     /// the cue to drop the launch screen the window opened with. Object is the
     /// window's view. Name is duplicated as a literal in
@@ -209,6 +212,8 @@ class AppInfoProvider {
         didSet {
             floatWindowLeavingStage(oldValue)
             updatePiPArming()
+            scheduleAwayCheck()
+            endEditingOffStage()
             // Another app in front may have more of its own side bar, or less.
             if frontmostAppUUID != oldValue { refreshSideColumnRoom() }
             syncSplitBarTip()
@@ -218,6 +223,8 @@ class AppInfoProvider {
         didSet {
             if isHomeState { floatWindowLeavingStage(frontmostAppUUID) }
             updatePiPArming()
+            scheduleAwayCheck()
+            endEditingOffStage()
             quickSwitchHomeStateChanged()
             // The light's bubble is about the home screen's pill.
             if !isHomeState { hideSplitHelp() }
@@ -306,6 +313,8 @@ class AppInfoProvider {
             if splitPair != nil, splitSuspended != nil { dissolveSuspendedSplit() }
             // The app under the side column may be another one now.
             if splitPair != oldValue { refreshSideColumnRoom() }
+            scheduleAwayCheck()
+            endEditingOffStage()
         }
     }
     /// Two apps that were side by side when FlekDeck went home, both still open:
@@ -331,6 +340,8 @@ class AppInfoProvider {
     /// A check of the split's windows is queued: a burst of visibility changes
     /// makes one.
     var splitCheckQueued = false
+    /// The same for the check of which apps are in view (see `scheduleAwayCheck`).
+    private var awayCheckQueued = false
     /// The apps to choose from, on a side of the screen with no app.
     var splitPicker: UIHostingController<AnyView>?
     let splitPickerModel = SplitPickerModel()
@@ -409,7 +420,10 @@ class AppInfoProvider {
     /// windows (see `MultitaskQuickSwitch.ButtonSlide`).
     @Published private(set) var quickSwitchLanding: String?
     @Published var isAppSwitcherOpen: Bool = false {
-        didSet { syncSplitBarTip() }
+        didSet {
+            endEditingOffStage()
+            syncSplitBarTip()
+        }
     }
     /// Whether the bar's app button reads Close all, as the switcher's chin does in
     /// its place: on as the switcher opens, off as it closes back to an app or the
@@ -448,6 +462,10 @@ class AppInfoProvider {
     /// own placement only as recent as the last time it was up.
     @Published private(set) var isSwitcherSideColumn = false
     @Published private(set) var isSwitcherSideColumnOnLeft = false
+    /// The app's own appearance, which the controls standing in the side column
+    /// take. The views they are drawn in are held dark, so it is read from the
+    /// app's window and handed to them (`barControlScheme`).
+    @Published private(set) var pageColorScheme: ColorScheme = .light
     /// Where each guest's own side bar sits, by its window's data UUID: its tab
     /// bar and its other items, which an iPhone Duo stands in the column the side
     /// column stands in. Told by the guest itself — see LCGuestSideBar.m.
@@ -941,7 +959,12 @@ class AppInfoProvider {
         if reserved, Self.sideColumnEdge(for: keyWindow?.traitCollection) == nil,
            pageReachesEdge(controller, barLayoutEdge) {
             switch barLayoutEdge {
-            case .bottom: reserve.bottom = max(barFlatRegion - insets.bottom, 0)
+            case .bottom:
+                // And beside another app, for the page's handle, which stands on
+                // top of the bar.
+                let handle = internalPageControllers.first { $0.value === controller }
+                    .map { splitHandleRoom(forAppUUID: $0.key) } ?? 0
+                reserve.bottom = max(barFlatRegion + handle - insets.bottom, 0)
             case .top:    reserve.top    = max(barFlatRegion - insets.top, 0)
             case .right:  reserve.right  = max(barFlatRegion - insets.right, 0)
             case .left:   reserve.left   = max(barFlatRegion - insets.left, 0)
@@ -960,8 +983,10 @@ class AppInfoProvider {
         static let barHeightWithLedgePad: CGFloat = 58.0
         static let barIconSize: CGFloat = 40.0
         static let barButtonSize: CGFloat = 40.0
-        /// The switcher's Close all capsule, and the width the bar's app menu
-        /// starts from — so the two read as the same control in both states.
+        /// The width the bar's app menu starts from, and the switcher's Close all
+        /// capsule in English — so the two read as the same control in both
+        /// states. A language with longer words widens Close all to fit them
+        /// (`barCloseAllWidth`).
         static let barMenuBaseWidth: CGFloat = 112.0
         /// As wide as the app menu may grow to fit a long name before the name
         /// itself has to give way. Past this the row starts to crowd the side
@@ -975,6 +1000,9 @@ class AppInfoProvider {
         static let barMenuSpacing: CGFloat = 4.0
         static let barMenuIconSize: CGFloat = 24.0
         static let barMenuChevronWidth: CGFloat = 12.0
+        /// Gap between Close all's cross and its words, shared by the label and
+        /// the width measured for it.
+        static let closeAllSpacing: CGFloat = 5.0
         /// Clearance kept either side of the row so it never runs to the bezel.
         static let barRowMargin: CGFloat = 16.0
         /// The row is drawn at `barButtonSize` and scaled up by this on screen.
@@ -1098,10 +1126,23 @@ class AppInfoProvider {
             / Constants.barContentScale - sides
     }
 
-    /// The switcher's Close all capsule: one fixed size, whatever is on screen.
+    /// The switcher's Close all capsule: the app menu's starting width, or as
+    /// wide as its words need where they run longer ("Zamknij wszystkie",
+    /// "Összes bezárása"), as far as the row has room. Measured like the app
+    /// name, so the label inside never has to cut "all" off.
     public var barCloseAllWidth: CGFloat {
-        min(Constants.barMenuBaseWidth, barMenuBudget)
+        let content = Constants.barMenuHPadding * 2
+            + Self.closeAllGlyphWidth
+            + Constants.closeAllSpacing
+            + barMenuTextWidth("lc.flek.multitask.closeAll".loc)
+        return min(max(content, Constants.barMenuBaseWidth), barMenuBudget)
     }
+
+    /// Close all's cross, at the size `CloseAllLabel` draws it.
+    private static let closeAllGlyphWidth: CGFloat = ceil(
+        UIImage(systemName: "xmark",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))?
+            .size.width ?? 14)
 
     /// The bar's app menu capsule, sized to the app it is naming.
     ///
@@ -1379,9 +1420,7 @@ class AppInfoProvider {
     /// the same width, with its buttons upright and nothing turned. Folded and
     /// unfolded alike, but only while the system is showing a vertical bar at all.
     private static func sideColumnEdge(for traits: UITraitCollection?) -> ScreenEdge? {
-        guard FlekDeviceModel.isDuo,
-              LCUtils.appGroupUserDefault.string(forKey: FlekDeckKeys.homeBarPosition)
-                == FlekHomeBarPosition.side.rawValue,
+        guard FlekDeviceModel.isDuo, FlekHomeBarPosition.current == .side,
               let traits else { return nil }
         guard #available(iOS 27.1, *) else { return nil }
         // The bar's edge follows the layout direction; the window's sides do not.
@@ -1399,8 +1438,17 @@ class AppInfoProvider {
         sideColumnEdge(for: traits) != nil
     }
 
+    /// Re-reads the app's own appearance for the side column's controls: as they
+    /// are about to show, and when it changes under them.
+    private func refreshPageColorScheme() {
+        guard let style = keyWindow?.traitCollection.userInterfaceStyle else { return }
+        let scheme: ColorScheme = style == .dark ? .dark : .light
+        if pageColorScheme != scheme { pageColorScheme = scheme }
+    }
+
     /// Re-reads the side column for the switcher's controls.
     private func refreshSwitcherSideColumn() {
+        refreshPageColorScheme()
         let column = Self.sideColumnEdge(for: keyWindow?.traitCollection)
         let inColumn = column != nil
         let onLeft = column == .left
@@ -1654,7 +1702,7 @@ class AppInfoProvider {
            let app = apps.first(where: { $0.appUUID == uuid }) {
             return app.appName
         }
-        return apps.last?.appName ?? "App"
+        return apps.last?.appName ?? "lc.flek.multitask.app".loc
     }
 
     /// The running app `uuid` names, if it is still running.
@@ -1914,6 +1962,11 @@ class AppInfoProvider {
             guard let button = self.navAssistButton, !self.isNavAssistDragging else { return }
             self.placeNavAssist(button, in: bounds, stashed: self.isNavAssistStashed, animated: false)
         }
+        // On the next turn of the run loop: this window can hear of it before the
+        // app's own, which is the one that is read.
+        root.onAppearanceChange = { [weak self] in
+            DispatchQueue.main.async { self?.refreshPageColorScheme() }
+        }
         window.rootViewController = root
         window.isHidden = false
 
@@ -2124,6 +2177,7 @@ class AppInfoProvider {
     private func updateDockFrame(animated: Bool = true) {
         guard let hostingController = hostingController, isSwitcherBarVisible else { return }
         refreshSplitLight()
+        refreshPageColorScheme()
 
         // Pick up the current design as the bar (re)lays out — never mid-toggle.
         captureBarDesign()
@@ -3732,6 +3786,30 @@ class AppInfoProvider {
         updatePiPArming()
     }
 
+    /// Tells each app whether it is out of sight, behind the home screen or another
+    /// window. Most are silent there, as on iOS (see LCAudioAway.m).
+    ///
+    /// Queued, and once for a burst of changes: going from one app to another writes
+    /// what is in front and the home state one after the other, and what holds in
+    /// between would cut the sound of an app that never left.
+    ///
+    /// The switcher takes nothing out of view here. The app it was opened over is
+    /// still heard under it, as on iOS, until the user goes somewhere else.
+    private func scheduleAwayCheck() {
+        guard !awayCheckQueued else { return }
+        awayCheckQueued = true
+        DispatchQueue.main.async {
+            self.awayCheckQueued = false
+            let pairOnScreen = self.isSplitShowing ? self.splitPair : nil
+            for app in self.apps where !app.isInternalPage {
+                guard let window = app.view?._viewDelegate() as? DecoratedAppSceneViewController,
+                      let scene = window.appSceneVC else { continue }
+                let isInFront = app.appUUID == self.frontmostAppUUID || pairOnScreen?.contains(app.appUUID) == true
+                scene.isPutAway = self.isHomeState || !isInFront
+            }
+        }
+    }
+
     private func passURLSchemeToView(_ view: UIView) {
         if let launchUrl = UserDefaults.standard.string(forKey: "launchAppUrlScheme") {
             UserDefaults.standard.removeObject(forKey: "launchAppUrlScheme")
@@ -3903,7 +3981,7 @@ class AppInfoProvider {
             return
         }
         
-        let appName = appInfo?.displayName() ?? "Unknown App"
+        let appName = appInfo?.displayName() ?? "lc.flek.multitask.unknownApp".loc
         let appModel = DockAppModel(appName: appName, appUUID: appUUID, appInfo: appInfo, view: view)
 
         // Hidden the instant it is registered, not when the animation gets around
@@ -4056,7 +4134,34 @@ class AppInfoProvider {
             then?()
             return
         }
-        controller.dismiss(animated: false) { then?() }
+        controller.dismiss(animated: false) {
+            // The field underneath has the focus back by now, in view or not.
+            self.endEditingOffStage()
+            then?()
+        }
+    }
+
+    /// Puts the keyboard away in every built-in page the user has left: home is
+    /// showing, another window is in front, or the switcher is up.
+    ///
+    /// Leaving a page only hides or covers it, so a field being typed in, the
+    /// Installer's search for one, kept the keyboard, and it stood over the home
+    /// screen or the next app. Only the focus goes: the text, and what a search
+    /// found, are there on the way back.
+    ///
+    /// Called where what is on stage is decided rather than by each way of leaving,
+    /// and again once a presentation has closed. UIKit gives the field under a
+    /// sheet the focus back as the sheet closes, and on the way home that is after
+    /// the page has left.
+    ///
+    /// Only the pages are asked, never the whole window: an app in a window gets
+    /// its keyboard through that too, and what it does with it is its own.
+    private func endEditingOffStage() {
+        let pairOnScreen = isSplitShowing ? splitPair : nil
+        for (uuid, page) in internalPageControllers {
+            let isInFront = uuid == frontmostAppUUID || pairOnScreen?.contains(uuid) == true
+            if isHomeState || isAppSwitcherOpen || !isInFront { page.view.endEditing(true) }
+        }
     }
 
     /// A newly launched window has something to show, and now makes its entrance
@@ -4686,7 +4791,11 @@ class AppInfoProvider {
         // so the overlay's toggle reflects the current state — the user may have
         // switched between the bar and the floating button in-app since it was
         // last changed here.
-        setPrefersFloatingButton(!isSwitcherBarVisible)
+        //
+        // Not where the side column has only stepped aside for the app's own side
+        // bar: nobody chose the floating button standing in for it, and saved as
+        // the choice it kept the column from ever coming back.
+        if !sideColumnStepsAside { setPrefersFloatingButton(!isSwitcherBarVisible) }
         isAppSwitcherOpen = true
         isOpeningAppSwitcher = false
         // The portrait lock was applied in `showAppSwitcher` before we waited for the
@@ -5243,6 +5352,15 @@ final class MultitaskOverlayRootViewController: UIViewController {
     var onHostRotationBegan: (() -> Void)?
     var onHostRotationEnded: (() -> Void)?
 
+    /// Called when the device turns light or dark.
+    var onAppearanceChange: (() -> Void)?
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle else { return }
+        onAppearanceChange?()
+    }
+
     /// The bottom edge's first swipe is FlekDeck's, and iOS goes home on a second
     /// one. iOS takes that from a single window, the topmost that drives the
     /// system's appearance, and once this window is up it is that one, over an app
@@ -5536,7 +5654,7 @@ struct SwitcherBarContentView: View {
                     .stableBarGlass(capsule: false)
                     .frame(width: width)
             }
-            .accessibilityLabel("Hide Switcher Bar")
+            .accessibilityLabel("lc.flek.multitask.hideBar".loc)
 
             BarControlButton(action: toggleAppSwitcher) {
                 FrontmostAppIcon(slide: dockManager.quickSwitchButtonSlide,
@@ -5545,7 +5663,7 @@ struct SwitcherBarContentView: View {
                     .stableBarGlass(capsule: false)
                     .frame(width: width)
             }
-            .accessibilityLabel("App Switcher")
+            .accessibilityLabel("lc.flek.multitask.appSwitcher".loc)
             .modifier(QuickSwitchSwipe())
             .modifier(SplitLiftGesture())
 
@@ -5558,8 +5676,9 @@ struct SwitcherBarContentView: View {
                     .stableBarGlass(capsule: false)
                     .frame(width: width)
             }
-            .accessibilityLabel("Home")
+            .accessibilityLabel("lc.flek.multitask.home".loc)
         }
+        .environment(\.barControlScheme, dockManager.pageColorScheme)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -5575,13 +5694,13 @@ struct SwitcherBarContentView: View {
                            height: MultitaskDockManager.Constants.barButtonSize)
                     .stableBarGlass(capsule: false)
             }
-            .accessibilityLabel("Hide Switcher Bar")
+            .accessibilityLabel("lc.flek.multitask.hideBar".loc)
 
             // Middle: App switcher button
             BarControlButton(action: toggleAppSwitcher) {
                 BarAppButtonLabel(showsCloseAll: dockManager.barShowsCloseAll)
             }
-            .accessibilityLabel("App Switcher")
+            .accessibilityLabel("lc.flek.multitask.appSwitcher".loc)
             .modifier(QuickSwitchSwipe())
             .modifier(SplitLiftGesture())
 
@@ -5595,7 +5714,7 @@ struct SwitcherBarContentView: View {
                            height: MultitaskDockManager.Constants.barButtonSize)
                     .stableBarGlass(capsule: false)
             }
-            .accessibilityLabel("Home")
+            .accessibilityLabel("lc.flek.multitask.home".loc)
         }
     }
     
@@ -5715,7 +5834,7 @@ struct FrontmostAppIconLabel: View {
             return [Page(id: app?.appUUID ?? "", app: app, nameWidth: dockManager.barMenuNameWidth,
                          width: dockManager.barMenuWidth, x: 0)]
         }
-        let name = { (uuid: String) in dockManager.dockApp(uuid)?.appName ?? "App" }
+        let name = { (uuid: String) in dockManager.dockApp(uuid)?.appName ?? "lc.flek.multitask.app".loc }
         return position.pages(gap: 0) { dockManager.barMenuWidth(forName: name($0)) }.map { page in
             Page(id: page.id, app: dockManager.dockApp(page.id),
                  nameWidth: dockManager.barMenuNameWidth(forName: name(page.id)),
@@ -5823,14 +5942,18 @@ private struct CloseAllLabel: View {
     let bounce: Int
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: MultitaskDockManager.Constants.closeAllSpacing) {
             Image(systemName: "xmark")
                 .font(.system(size: 14, weight: .semibold))
                 .modifier(SymbolBounce(value: bounce))
-            Text("Close all")
+            Text("lc.flek.multitask.closeAll".loc)
                 .font(.system(size: 14, weight: .medium))
                 .lineLimit(1)
+                // Only where the row is too narrow for the capsule to reach its
+                // words' width (Display Zoom, Slide Over).
+                .minimumScaleFactor(0.8)
         }
+        .padding(.horizontal, MultitaskDockManager.Constants.barMenuHPadding)
         .foregroundColor(.barGlyph)
     }
 }
@@ -5872,7 +5995,7 @@ private struct AppIconAndName: View {
             // The capsule grows to fit this up to `barMenuMaxWidth`. Past that it
             // stops, and the name is what gives way: it shrinks first, and only
             // truncates once there is nothing left to shrink.
-            Text(app?.appName ?? "App")
+            Text(app?.appName ?? "lc.flek.multitask.app".loc)
                 .foregroundColor(.barGlyph)
                 .font(.system(size: 14, weight: .medium))
                 .lineLimit(1)
@@ -6513,13 +6636,13 @@ struct AppSwitcherOverlay: View {
             }
         }
         .ignoresSafeArea()
-        .alert("Close All Apps?", isPresented: $showCloseAllConfirm) {
-            Button("Cancel", role: .cancel) { }
-            Button("Close All", role: .destructive) {
+        .alert("lc.flek.multitask.closeAllTitle".loc, isPresented: $showCloseAllConfirm) {
+            Button("lc.common.cancel".loc, role: .cancel) { }
+            Button("lc.flek.multitask.closeAllConfirm".loc, role: .destructive) {
                 dockManager.closeAllApps()
             }
         } message: {
-            Text("This closes every open app.")
+            Text("lc.flek.multitask.closeAllMessage".loc)
         }
         // Note: background-tap-to-dismiss is deliberately NOT here on the ZStack.
         // It lives on the backdrop layer above, so it is governed by hit testing
@@ -6573,7 +6696,7 @@ struct AppSwitcherOverlay: View {
                     .contentShape(Circle())
             }
             .buttonStyle(BarControlButtonStyle())
-            .accessibilityLabel(dockManager.prefersFloatingButton ? "Use Switcher Bar" : "Hide Switcher Bar")
+            .accessibilityLabel((dockManager.prefersFloatingButton ? "lc.flek.multitask.useBar" : "lc.flek.multitask.hideBar").loc)
             .modifier(ChinControlEntrance(shown: isPresented || opensOverBar, index: 0, from: -1))
 
             Button(action: askToCloseAll) {
@@ -6597,7 +6720,7 @@ struct AppSwitcherOverlay: View {
                     .contentShape(Circle())
             }
             .buttonStyle(BarControlButtonStyle())
-            .accessibilityLabel("Home")
+            .accessibilityLabel("lc.flek.multitask.home".loc)
             .modifier(ChinControlEntrance(shown: isPresented || opensOverBar, index: 2, from: 1))
         }
         // Sized and spaced exactly as the real bar sizes and spaces its own
@@ -6669,7 +6792,7 @@ struct AppSwitcherOverlay: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(BarControlButtonStyle())
-            .accessibilityLabel(dockManager.prefersFloatingButton ? "Use Switcher Bar" : "Hide Switcher Bar")
+            .accessibilityLabel((dockManager.prefersFloatingButton ? "lc.flek.multitask.useBar" : "lc.flek.multitask.hideBar").loc)
             .modifier(ChinControlEntrance(shown: isPresented, index: 0, from: 0))
 
             Button(action: askToCloseAll) {
@@ -6683,7 +6806,7 @@ struct AppSwitcherOverlay: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(BarControlButtonStyle())
-            .accessibilityLabel("Close all")
+            .accessibilityLabel("lc.flek.multitask.closeAll".loc)
             .modifier(ChinControlEntrance(shown: isPresented, index: 1, from: 0))
 
             Button(action: goHome) {
@@ -6697,9 +6820,10 @@ struct AppSwitcherOverlay: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(BarControlButtonStyle())
-            .accessibilityLabel("Home")
+            .accessibilityLabel("lc.flek.multitask.home".loc)
             .modifier(ChinControlEntrance(shown: isPresented, index: 2, from: 0))
         }
+        .environment(\.barControlScheme, dockManager.pageColorScheme)
         // Where the bar's column stands: centred on the status bar's, its foot as
         // far from the bottom of the display as the home screen's. Measured from the
         // display's edges, not the safe area's, which the status bar's strip is not
@@ -7961,7 +8085,7 @@ private struct MultitaskHomeSplitTile: View {
             .contentShape(RoundedRectangle(cornerRadius: MultitaskHomeIcon.cornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(left.appName) and \(right.appName)")
+        .accessibilityLabel("lc.flek.multitask.pairLabel %@ %@".localizeWithFormat(left.appName, right.appName))
     }
 }
 
@@ -8429,24 +8553,31 @@ private extension View {
 
 /// Whether the multitask controls take iOS's own look rather than FlekDeck's:
 /// the system's Liquid Glass, which takes its tone from what is behind it and
-/// answers a touch itself, with glyphs in the label colour of the app's own
-/// appearance. Only on the iPhone Duo, where they stand in the status bar's
-/// column beside iOS's own buttons, and only while Liquid Glass is in use: the
-/// frosted style keeps FlekDeck's look.
+/// answers a touch itself, with glyphs in the label colour of the appearance it
+/// is seen in (`barControlScheme`). Only on the iPhone Duo, where they stand in
+/// the status bar's column beside iOS's own buttons, and only while Liquid Glass
+/// is in use: the frosted style keeps FlekDeck's look.
 private enum BarControlLook {
     static var isNative: Bool {
         guard #available(iOS 26.0, *), FlekDeviceModel.isDuo, SharedModel.isLiquidGlassEnabled else { return false }
         let style = LCUtils.appGroupUserDefault.string(forKey: FlekDeckKeys.glassStyle)
         return (style.flatMap(FlekGlassStyle.init(rawValue:)) ?? .liquid) == .liquid
     }
+}
 
-    /// The app's own appearance. The bar is held dark for FlekDeck's look, which
-    /// would keep iOS's glass and the glyphs on it dark over a light page.
-    @available(iOS 16.0, *)
-    static var colorScheme: ColorScheme {
-        let style = MultitaskDockManager.shared.keyWindow?.traitCollection.userInterfaceStyle
-            ?? UIScreen.main.traitCollection.userInterfaceStyle
-        return style == .dark ? .dark : .light
+/// The appearance iOS's glass, and the glyphs on it, are seen in where the
+/// multitask controls wear them. Dark unless told otherwise: along an edge, and on
+/// the switcher's chin, the controls stand on a black strip whatever the app looks
+/// like, and light glass left black glyphs on it. The side column has the app
+/// itself behind it, and says so (`MultitaskDockManager.pageColorScheme`).
+private struct BarControlSchemeKey: EnvironmentKey {
+    static let defaultValue: ColorScheme = .dark
+}
+
+private extension EnvironmentValues {
+    var barControlScheme: ColorScheme {
+        get { self[BarControlSchemeKey.self] }
+        set { self[BarControlSchemeKey.self] = newValue }
     }
 }
 
@@ -8462,19 +8593,20 @@ private extension Color {
 private struct StableBarGlass: ViewModifier {
     let capsule: Bool
     @AppStorage(FlekDeckKeys.glassStyle, store: LCUtils.appGroupUserDefault) private var glassStyle: FlekGlassStyle = .liquid
+    @Environment(\.barControlScheme) private var scheme
 
     // AnyView for the reason `DockPillBackground.body` gives: `glassEffect` is an
     // iOS 26 type, and an opaque Body would carry it to older runtimes.
     func body(content: Content) -> AnyView {
         if #available(iOS 26.0, *), BarControlLook.isNative {
             // iOS's own glass, as on the buttons beside it in the iPhone Duo's
-            // status bar column, seen in the app's appearance rather than the
-            // bar's: it goes light over a light page and dark over a dark one, and
-            // answers a touch itself.
+            // status bar column. There it is seen in the app's appearance, light
+            // over a light page and dark over a dark one, and on the black strip
+            // always dark. It answers a touch itself.
             let glass = capsule
                 ? AnyView(content.glassEffect(.regular.interactive(), in: .capsule))
                 : AnyView(content.glassEffect(.regular.interactive(), in: .circle))
-            return AnyView(glass.environment(\.colorScheme, BarControlLook.colorScheme))
+            return AnyView(glass.environment(\.colorScheme, scheme))
         }
         if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled, glassStyle == .liquid {
             return AnyView(content.background {
@@ -11379,6 +11511,7 @@ extension MultitaskDockManager {
                 if let controller = self.internalPageControllers[uuid] {
                     self.applyBarInset(to: controller, reserved: self.isVisible && self.isSwitcherBarVisible)
                 }
+                NotificationCenter.default.post(name: .multitaskPageFrameChanged, object: nil)
             } else if let vc = view._viewDelegate() as? DecoratedAppSceneViewController {
                 vc.refreshPaneLayout()
             }
@@ -11417,6 +11550,8 @@ extension MultitaskDockManager {
     /// Faded as the windows go, but at once if none of them is left on the
     /// screen: faded after them, it stood there alone for as long as the fade.
     func syncSplitChrome() {
+        // Two side by side are both heard, and parted by a turn or a fold only one.
+        scheduleAwayCheck()
         let members = splitPair?.members ?? apps.map(\.appUUID)
         let windowsShown = members.contains { uuid in
             splitWindow(of: uuid).map { !$0.isHidden && $0.alpha > 0.1 } ?? false
@@ -11569,6 +11704,22 @@ extension MultitaskDockManager {
 
     // MARK: The handles
 
+    /// How tall a handle is: the home indicator's band, or, on top of a bar that
+    /// has that band to itself, about what iOS gives an indicator.
+    private var splitHandleHeight: CGFloat {
+        max(windowHostingView.window?.safeAreaInsets.bottom ?? 0, 20)
+    }
+
+    /// What `uuid`'s app keeps clear along its bottom for the handle under it, as
+    /// any app does for iOS's home indicator. The handle draws and takes touches
+    /// there, and an app handed no such room laid its tab bar out underneath, where
+    /// a tap on the middle tab put the app away. None for an app on its own, or
+    /// with the floating button, when there are no handles.
+    @objc public func splitHandleRoom(forAppUUID uuid: String) -> CGFloat {
+        guard !usesFloatingButton, framedSplitPair?.side(of: uuid) != nil else { return 0 }
+        return splitHandleHeight
+    }
+
     /// A handle under each app, where its home indicator would be on a Duo of its
     /// own. iOS's own indicator, in the middle of the screen, still goes to the
     /// iPhone's home screen; these act on their own side.
@@ -11601,7 +11752,7 @@ extension MultitaskDockManager {
                 splitHandles[side] = handle
             }
             let content = splitContentFrame(side)
-            let height = max(windowHostingView.window?.safeAreaInsets.bottom ?? 0, 20)
+            let height = splitHandleHeight
             let width: CGFloat = 160
             let frame = CGRect(x: content.midX - width / 2, y: content.maxY - height,
                                width: width, height: height)
@@ -12366,7 +12517,10 @@ extension MultitaskDockManager {
         refreshSideColumnRoom()
         // Not for a turn the switcher makes, for itself and back.
         if !isSplitShowing, !isOpeningAppSwitcher, !isAppSwitcherOpen, let keeper {
-            DispatchQueue.main.async { self.bringSplitAppForward(keeper) }
+            DispatchQueue.main.async {
+                self.bringSplitAppForward(keeper)
+                self.endEditingOffStage()
+            }
         }
         // Guests are re-framed by the host; built-in pages are not.
         for uuid in pair.members where apps.first(where: { $0.appUUID == uuid })?.isInternalPage == true {
@@ -12534,9 +12688,9 @@ struct SplitAppPicker: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if !open.isEmpty {
-                        section("Open", open)
+                        section("lc.flek.splitPicker.open".loc, open)
                     }
-                    section(open.isEmpty ? nil : "Apps", others)
+                    section(open.isEmpty ? nil : "lc.flek.splitPicker.apps".loc, others)
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 28)
@@ -12642,7 +12796,7 @@ final class SplitDividerView: UIView, UIContextMenuInteractionDelegate {
     var showsPaired = false {
         didSet {
             guard showsPaired != oldValue else { return }
-            accessibilityValue = showsPaired ? "Paired" : nil
+            accessibilityValue = showsPaired ? "lc.flek.splitDivider.paired".loc : nil
             let shown = showsPaired
             let apply = {
                 self.layoutHandle()
@@ -12703,8 +12857,8 @@ final class SplitDividerView: UIView, UIContextMenuInteractionDelegate {
         addSubview(menuAnchor)
         addInteraction(menuInteraction)
         isAccessibilityElement = true
-        accessibilityLabel = "Split View Divider"
-        accessibilityHint = "Shows options for the two apps."
+        accessibilityLabel = "lc.flek.splitDivider.label".loc
+        accessibilityHint = "lc.flek.splitDivider.hint".loc
         accessibilityTraits = .button
     }
 
@@ -13119,7 +13273,7 @@ final class SplitHandleView: UIView {
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(panned(_:))))
         isAccessibilityElement = true
-        accessibilityLabel = "Choose Another App"
+        accessibilityLabel = "lc.flek.splitPicker.chooseAnother".loc
         accessibilityTraits = .button
     }
 

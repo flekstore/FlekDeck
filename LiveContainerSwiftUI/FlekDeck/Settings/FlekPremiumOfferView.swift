@@ -110,6 +110,15 @@ struct FlekPremiumOfferView: View {
                         feature(symbol: "slider.horizontal.3",
                                 title: "lc.flek.premium.offer.trainer.title".loc,
                                 detail: "lc.flek.premium.offer.trainer.detail".loc)
+                        // The mark of the version menu on an app's page,
+                        // where the build has one (FlekAppVersions).
+                        if FlekAppVersions.isAvailable {
+                            Divider()
+                                .padding(.leading, 32 + 10)
+                            feature(symbol: "clock.arrow.circlepath",
+                                    title: "lc.flek.premium.offer.versions.title".loc,
+                                    detail: "lc.flek.premium.offer.versions.detail".loc)
+                        }
                         // Offered only where an app can have it; the tweak
                         // needs iOS 16.
                         if #available(iOS 16.0, *), FlekLocationSpoofer.isBundled {

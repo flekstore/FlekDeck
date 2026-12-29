@@ -15,6 +15,7 @@
 //    updated      versionDate | date | fullDate ("20260901080057")
 //    size         bytes as a number *or* as text ("32862407", "12.4 MB")
 //    downloads    appstore_download_count | downloads
+//    bundle ID    bundleIdentifier | bundleID
 //    screenshots  screenshotURLs | screenshots — the latter a flat array, an
 //                 array of {imageURL}, or {"iphone": [...], "ipad": [...]},
 //                 whose arrays AltStore's own source mixes both forms into
@@ -62,6 +63,7 @@ struct RepoApp: Decodable {
     let size: Int64?
     /// How many times the repo says the app has been downloaded.
     let downloads: Int?
+    let bundleIdentifier: String?
 
     // …versioned ones list their releases, newest first.
     let versions: [RepoAppVersion]?
@@ -77,6 +79,7 @@ struct RepoApp: Decodable {
         case size, versions
         case downloads
         case downloadCount = "appstore_download_count"
+        case bundleIdentifier, bundleID
     }
 
     init(from decoder: Decoder) throws {
@@ -91,6 +94,7 @@ struct RepoApp: Decodable {
         downloadURL = container.text(.downloadURL, .down)
         size = container.bytes(.size)
         downloads = container.count(.downloadCount, .downloads)
+        bundleIdentifier = container.text(.bundleIdentifier, .bundleID)
         // `screenshots` first: a source carrying both writes the current shots
         // there and leaves `screenshotURLs` as the older v1 list.
         screenshotURLs = container.imageURLs(.screenshots, .screenshotURLs)

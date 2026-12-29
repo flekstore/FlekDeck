@@ -17,6 +17,7 @@
 
 #import <mach-o/dyld.h>
 #import "../LiveContainer/utils.h"
+#import "../LiveContainer/Localization.h"
 #import "GuestCallbackQueue.h"
 
 // Declared in FoundationPrivate.h; repeated here so this file stays free of
@@ -30,7 +31,7 @@ static const NSInteger LCErrorNotAuthenticated = 9;  // CKErrorNotAuthenticated
 
 static NSError* lcNoAccountError(void) {
     return [NSError errorWithDomain:@"CKErrorDomain" code:LCErrorNotAuthenticated userInfo:@{
-        NSLocalizedDescriptionKey: @"iCloud is not available to apps running in LiveContainer."
+        NSLocalizedDescriptionKey: @"lc.guestTweak.iCloudUnavailable".loc
     }];
 }
 

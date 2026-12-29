@@ -45,6 +45,8 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property bool spoofSDKVersion;
 // FlekDeck's bundled Location Spoofer, loaded by TweakLoader
 @property bool spoofLocation;
+// Geode, Geometry Dash's mod loader, run by FlekDeck itself (FlekGeode.swift)
+@property bool flekGeode;
 @property (nonatomic, strong) NSString* jitLaunchScriptJs;
 // The file a custom script was picked from, shown with it in the app's settings
 @property (nonatomic, strong) NSString* jitLaunchScriptName;
@@ -58,6 +60,10 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property UIColor* cachedColorDark;
 @property UIImage* cachedIcon;
 @property UIImage* cachedIconDark;
+// An icon was picked for the app in the installer: one picture for every style.
+@property(readonly) bool hasCustomIcon;
+// The name typed for the app on its page in the installer, kept through updates
+@property NSString* customDisplayName;
 
 - (void)setBundlePath:(NSString*)newBundlePath;
 - (NSMutableDictionary*)info;

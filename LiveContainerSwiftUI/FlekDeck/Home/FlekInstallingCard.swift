@@ -18,11 +18,18 @@ struct FlekInstallIcon: View {
     let state: FlekInstallState
     var size: CGFloat
     var corner: CGFloat
+    /// The installed app's own icon, for an update of it: drawn in place of
+    /// the catalog's, so the progress is over the icon the user knows.
+    var image: UIImage? = nil
 
     var body: some View {
         ZStack {
             Group {
-                if let urlStr = state.iconURL, let url = URL(string: urlStr) {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else if let urlStr = state.iconURL, let url = URL(string: urlStr) {
                     KFImage(url)
                         // Not pulsing: the ring and percentage drawn over this
                         // are already moving.
@@ -152,5 +159,25 @@ private struct FlekSpinningRing: View {
         }
         .frame(width: size, height: size)
         .flekRepeating(.linear(duration: 1.0).repeatForever(autoreverses: false), phase: $spinning)
+    }
+}
+
+/// Over an app's icon while a launch of it waits on FlekJIT's search for this
+/// iPhone's pairing service (FlekJITPort), which can take more than ten
+/// seconds: the icon dimmed as an install dims it, and the ring an install
+/// turns while it prepares, around the bolt of the JIT mark. The grid draws
+/// the same in UIKit, in `LCSpringboardIconCell`.
+struct FlekJITSearchSign: View {
+    /// The icon's side.
+    var size: CGFloat
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.5)
+            FlekSpinningRing(size: size * 0.55, lineWidth: size > 60 ? 5 : 4)
+            Image(systemName: FlekSymbol.jit)
+                .font(.system(size: (size * 0.2).rounded(), weight: .semibold))
+                .foregroundStyle(.white)
+        }
     }
 }

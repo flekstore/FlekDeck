@@ -2,6 +2,7 @@
 #import "LCSharedUtils.h"
 #import "UIKitPrivate.h"
 #import "../LiveContainer/utils.h"
+#import "../LiveContainer/FoundationPrivate.h"
 #import <LocalAuthentication/LocalAuthentication.h>
 #import "Localization.h"
 
@@ -10,6 +11,17 @@ NSMutableArray<NSString*>* LCSupportedUrlSchemes = nil;
 BOOL launchURLProcessed = NO;
 
 static void LCInstallMultitaskGeometryFixes(void);
+
+// Geode, when FlekDeck runs it (FlekGeode.swift), restarts the game through
+// geode://relaunch, which only its own launcher would otherwise answer.
+static BOOL LCIsGeodeRelaunchURL(NSURL *url) {
+    return [url.scheme isEqualToString:@"geode"] && [url.host isEqualToString:@"relaunch"] &&
+        [NSUserDefaults.guestAppInfo[@"flekGeode"] boolValue];
+}
+
+@interface UIApplication (FlekGeodeRelaunch)
+- (void)flek_relaunchForGeode:(NSURL *)url;
+@end
 
 __attribute__((constructor))
 static void UIKitGuestHooksInit() {
@@ -124,7 +136,7 @@ void LCShowSwitchAppConfirmation(NSURL *url, NSString* bundleId, bool isSharedAp
 
     NSString *message = [@"lc.guestTweak.appSwitchTip %@" localizeWithFormat:bundleId];
     UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"LiveContainer" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"lc.guestTweak.alertTitle".loc message:message preferredStyle:UIAlertControllerStyleAlert];
     UIAlertAction* okAction = [UIAlertAction actionWithTitle:@"lc.common.ok".loc style:UIAlertActionStyleDefault handler:^(UIAlertAction * action) {
         [NSUserDefaults.lcUserDefaults setBool:NO forKey:@"LCOpenSideStore"];
         [NSClassFromString(@"LCSharedUtils") launchToGuestAppWithURL:url];
@@ -157,7 +169,7 @@ void LCShowSwitchAppConfirmation(NSURL *url, NSString* bundleId, bool isSharedAp
 
 void LCShowAlert(NSString* message) {
     UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"LiveContainer" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"lc.guestTweak.alertTitle".loc message:message preferredStyle:UIAlertControllerStyleAlert];
     UIAlertAction* okAction = [UIAlertAction actionWithTitle:@"lc.common.ok".loc style:UIAlertActionStyleDefault handler:^(UIAlertAction * action) {
         window.windowScene = nil;
     }];
@@ -225,7 +237,7 @@ void LCOpenWebPage(NSString* webPageUrlString, NSString* originalUrl) {
     
     NSString *message = @"lc.guestTweak.openWebPageTip".loc;
     UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"LiveContainer" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"lc.guestTweak.alertTitle".loc message:message preferredStyle:UIAlertControllerStyleAlert];
     UIAlertAction* okAction = [UIAlertAction actionWithTitle:@"lc.common.ok".loc style:UIAlertActionStyleDefault handler:^(UIAlertAction * action) {
         [NSClassFromString(@"LCSharedUtils") setWebPageUrlForNextLaunch:webPageUrlString];
         [NSClassFromString(@"LCSharedUtils") launchToGuestAppWithClassicMode:0];
@@ -268,7 +280,7 @@ void LCOpenSideStoreURL(NSURL* sidestoreUrl) {
     }
     NSString *message = [@"lc.guestTweak.appSwitchTip %@" localizeWithFormat:@"SideStore"];
     UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"LiveContainer" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"lc.guestTweak.alertTitle".loc message:message preferredStyle:UIAlertControllerStyleAlert];
     UIAlertAction* okAction = [UIAlertAction actionWithTitle:@"lc.common.ok".loc style:UIAlertActionStyleDefault handler:^(UIAlertAction * action) {
         [NSUserDefaults.lcUserDefaults setObject:sidestoreUrl.absoluteString forKey:@"launchAppUrlScheme"];
         [NSUserDefaults.lcUserDefaults setObject:@"builtinSideStore" forKey:@"selected"];
@@ -476,7 +488,7 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
         
         // launch to LiveContainerUI
         if([bundleName isEqualToString:@"ui"]) {
-            LCShowSwitchAppConfirmation(url, @"LiveContainer", false);
+            LCShowSwitchAppConfirmation(url, @"FlekDeck", false);
             return LCControlAppURLHandlingStop;
         }
         
@@ -632,6 +644,10 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
 }
 
 - (void)hook_openURL:(NSURL *)url options:(NSDictionary<NSString *,id> *)options completionHandler:(void (^)(_Bool))completion {
+    if(LCIsGeodeRelaunchURL(url)) {
+        [self flek_relaunchForGeode:url];
+        return;
+    }
     if(NSUserDefaults.isSideStore && ![url.scheme isEqualToString:@"livecontainer"]) {
         [self hook_openURL:url options:options completionHandler:completion];
         return;
@@ -651,7 +667,8 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     }
 }
 - (BOOL)hook_canOpenURL:(NSURL *) url {
-    return canAppOpenItself(url) || shouldRedirectOpenURLToHost(url) || [self hook_canOpenURL:url];
+    // Geode checks first, and says restarting is unavailable where nothing can.
+    return LCIsGeodeRelaunchURL(url) || canAppOpenItself(url) || shouldRedirectOpenURLToHost(url) || [self hook_canOpenURL:url];
 }
 
 - (void)hook_setDelegate:(id<UIApplicationDelegate>)delegate {
@@ -680,6 +697,60 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
     }
 }
 
+@end
+
+// geode://relaunch, or geode://relaunch?safeMode=1, answered the way Geode's
+// own launcher answers it inside a container: by opening FlekDeck's launch link
+// for the game and quitting. FlekDeck comes back up with the link and starts the
+// game as from its home screen, which signs the mods the game has unpacked since
+// and turns JIT on with whichever enabler is chosen.
+@implementation UIApplication (FlekGeodeRelaunch)
+- (void)flek_relaunchForGeode:(NSURL *)url {
+    BOOL safeMode = NO;
+    for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems) {
+        if ([item.name isEqualToString:@"safeMode"] && [item.value isEqualToString:@"1"]) {
+            safeMode = YES;
+        }
+    }
+    // Taken up by LCBootstrap at the game's next start.
+    [NSUserDefaults.lcSharedDefaults setBool:safeMode forKey:@"FlekGeodeSafeMode"];
+    // The game is killed the moment the link is taken, and CFPreferences writes
+    // out on a timer: what it and the line above set last is written out first,
+    // as a window's guest is when it closes (NSUserDefaults.m), and as there, a
+    // wedged preferences daemon gets a second and no more.
+    dispatch_semaphore_t written = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [NSUserDefaults.standardUserDefaults synchronize];
+        _CFXPreferences2 *preferences = [NSClassFromString(@"_CFXPreferences") copyDefaultPreferences];
+        if ([preferences respondsToSelector:@selector(synchronizeEverything)]) {
+            [preferences synchronizeEverything];
+        }
+        dispatch_semaphore_signal(written);
+    });
+    dispatch_semaphore_wait(written, dispatch_time(DISPATCH_TIME_NOW, (int64_t)NSEC_PER_SEC));
+
+    NSURLComponents *link = [NSURLComponents new];
+    link.scheme = NSUserDefaults.lcAppUrlScheme;
+    link.host = @"livecontainer-launch";
+    link.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"bundle-name" value:NSBundle.mainBundle.bundlePath.lastPathComponent],
+        [NSURLQueryItem queryItemWithName:@"container-folder-name" value:@(getenv("HOME")).lastPathComponent],
+    ];
+    // Past this app's own link handling, which would keep a link for the app
+    // that is already running.
+    [self hook_openURL:link.URL options:@{} completionHandler:^(BOOL success) {
+        if (!success) {
+            return;
+        }
+        // As FlekDeck quits to relaunch itself (LCSharedUtils).
+        __asm__ __volatile__ (
+                              "mov x0, #31\n"
+                              "mov x16, #26\n"
+                              "svc #0x80"
+                              );
+        raise(SIGKILL);
+    }];
+}
 @end
 
 // Handler for SceneDelegate
@@ -718,6 +789,10 @@ static LCControlAppURLHandling LCHandleControlAppURL(NSURL *url, NSString** modi
 }
 
 - (void)hook_openURL:(NSURL *)url options:(UISceneOpenExternalURLOptions *)options completionHandler:(void (^)(BOOL success))completion {
+    if(LCIsGeodeRelaunchURL(url)) {
+        [UIApplication.sharedApplication flek_relaunchForGeode:url];
+        return;
+    }
     BOOL openSelf = canAppOpenItself(url);
     BOOL redirectToHost = shouldRedirectOpenURLToHost(url);
     if(openSelf || redirectToHost) {

@@ -176,7 +176,7 @@ struct FlekAboutView: View {
     /// The icon the app is installed with. The asset catalog name is not a
     /// reliable lookup key once the catalog is compiled, so the bundle's own
     /// icon file list is tried first and the catalog name only as a fallback.
-    private static let appIcon: UIImage? = {
+    static let appIcon: UIImage? = {
         if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
            let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
            let files = primary["CFBundleIconFiles"] as? [String],

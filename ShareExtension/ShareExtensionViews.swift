@@ -220,10 +220,13 @@ private struct ShareInstallGridEntry: View {
                     .foregroundStyle(.primary)
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 52 * 0.2667, style: .continuous))
+                // One word in every language, so one line: given two, a word too
+                // long for the cell ("Εγκατάσταση") broke in the middle.
                 Text("lc.common.install".loc)
                     .font(.caption)
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundStyle(.primary)
                     .frame(width: 64, height: 32, alignment: .top)
             }

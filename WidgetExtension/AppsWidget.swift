@@ -110,6 +110,9 @@ struct AppsEntry: TimelineEntry {
 
     let date: Date
     let content: Content
+    /// The language picked for FlekDeck in its own settings, which the
+    /// widget's words follow; nil to follow the device.
+    var language: String? = AppListReader.language()
 }
 
 extension AppsEntry.Content {
@@ -154,6 +157,14 @@ enum AppListReader {
         /// FlekDeck has not written a list yet.
         case noList
         case noAppGroup
+    }
+
+    /// The language FlekDeck wrote into its list, where it has one.
+    static func language() -> String? {
+        if case .list(let list, _) = source() {
+            return list.language
+        }
+        return nil
     }
 
     static func content(for family: WidgetFamily, showing configuration: AppsWidgetConfiguration) -> AppsEntry.Content {

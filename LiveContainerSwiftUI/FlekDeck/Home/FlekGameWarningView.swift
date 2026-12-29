@@ -56,6 +56,7 @@ struct FlekGameWarningView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("lc.flek.game.title".loc)
                     .font(.system(size: 20, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("lc.flek.game.desc".loc)
                     .font(.system(size: 18))
                     .foregroundStyle(.primary)
@@ -71,7 +72,10 @@ struct FlekGameWarningView: View {
                     Image(systemName: remember ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 28))
                         .foregroundStyle(remember ? Color.accentColor : .secondary)
+                    // Its own height, not what is left: the sheet is measured from
+                    // this layout, so a line squeezed to "…" would never grow back.
                     Text("lc.flek.game.remember".loc).font(.system(size: 18)).foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                 }
             }
@@ -84,7 +88,9 @@ struct FlekGameWarningView: View {
                 } label: {
                     Label("lc.flek.game.runParallel".loc, systemImage: "macwindow.on.rectangle")
                         .font(.system(size: 19, weight: .medium))
-                        .frame(maxWidth: .infinity).frame(height: 56)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 56)
                         .background(Capsule().fill(Color(.tertiarySystemFill)))
                 }
                 .buttonStyle(.plain)
@@ -95,7 +101,9 @@ struct FlekGameWarningView: View {
                     Label("lc.flek.game.runSingle".loc, systemImage: "app.dashed")
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity).frame(height: 56)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 56)
                         .background(Capsule().fill(Color.accentColor))
                 }
                 .buttonStyle(.plain)

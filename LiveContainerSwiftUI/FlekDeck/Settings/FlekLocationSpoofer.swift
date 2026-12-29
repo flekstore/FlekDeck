@@ -208,6 +208,11 @@ struct FlekLocationSpooferAppsView: View {
         }
         .navigationTitle("lc.flek.locationSpoofer.apps.title".loc)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                FlekBarTitle("lc.flek.locationSpoofer.apps.title".loc)
+            }
+        }
         .flekLocationSpooferPrompts(spooferSwitch)
     }
 

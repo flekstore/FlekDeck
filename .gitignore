@@ -13,6 +13,9 @@ build/
 .spm-checkouts/
 run-simulator.sh
 
+# Addresses of servers that aren't public yet (FlekDevServers.swift)
+FlekDevServers.plist
+
 # Certificates and signing files (never commit these!)
 *.p12
 *.mobileprovision

@@ -33,9 +33,9 @@ API_AVAILABLE(ios(16.0))
 - (void)refreshMaximizedLayout;
 /// `refreshMaximizedLayout` for a change of the window's page: the window has
 /// been given one side of an iPhone Duo opened out, or the whole screen back.
-/// Applied even while the phone lies flat, which holds every other re-framing:
-/// that hold is about the device not saying which way it is being read, and
-/// nothing about this change asks it.
+/// Applied even while the phone lies flat, which holds a turn: that hold is about
+/// the device not saying which way it is being read, and nothing about this change
+/// asks it. See `LCRotationLock.noteResize`.
 - (void)refreshPaneLayout;
 /// True until this guest has settled on an orientation while the device was being
 /// held — i.e. it has never had a layout worth keeping. The rotation lock exists to

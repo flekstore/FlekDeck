@@ -338,7 +338,13 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     private func iconURL(for appURL: URL) -> URL? {
-        preferredIconURL(in: appURL)
+        // An icon picked in the installer comes first, as it does in FlekDeck,
+        // which does not generate the caches below for such an app.
+        let customIconURL = appURL.appendingPathComponent("LCCustomIcon.png")
+        if FileManager.default.fileExists(atPath: customIconURL.path) {
+            return customIconURL
+        }
+        return preferredIconURL(in: appURL)
     }
 
     private func preferredIconURL(in directory: URL) -> URL? {
@@ -426,7 +432,7 @@ final class ShareExtensionViewModel: ObservableObject {
             let item = ShareLaunchItem(app: app, container: container)
             let launchURLString = try preparePayloadForLaunch()
             guard let launchURL = buildLaunchURL(for: item, launchURLString: launchURLString) else {
-                throw ShareExtensionError("Unable to build launch URL.")
+                throw ShareExtensionError("lc.shareExtension.error.launchURL".loc)
             }
 
             LCShareExtensionLauncher.openURL(fromShareExtension: launchURL)
@@ -470,13 +476,13 @@ final class ShareExtensionViewModel: ObservableObject {
             }
 
             guard var components = URLComponents(string: "flekdeck://install") else {
-                throw ShareExtensionError("Unable to build install URL.")
+                throw ShareExtensionError("lc.shareExtension.error.installURL".loc)
             }
             components.queryItems = [
                 URLQueryItem(name: "url", value: urlToInstall.absoluteString)
             ]
             guard let installURL = components.url else {
-                throw ShareExtensionError("Unable to build install URL.")
+                throw ShareExtensionError("lc.shareExtension.error.installURL".loc)
             }
 
             LCShareExtensionLauncher.openURL(fromShareExtension: installURL)
@@ -530,7 +536,7 @@ final class ShareExtensionViewModel: ObservableObject {
         case .empty:
             return nil
         case .loading:
-            throw ShareExtensionError("The shared item is still loading.")
+            throw ShareExtensionError("lc.shareExtension.error.stillLoading".loc)
         case .failed(let message):
             throw ShareExtensionError(message)
         }
@@ -541,13 +547,11 @@ final class ShareExtensionViewModel: ObservableObject {
 
         sharedDefaults?.set("flekdeck", forKey: "LCLaunchExtensionScheme")
         sharedDefaults?.set("builtinSideStore", forKey: "LCLaunchExtensionBundleID")
-        if let launchURLString {
-            sharedDefaults?.set(launchURLString, forKey: "LCLaunchExtensionLaunchURL")
-        }
+        sharedDefaults?.set(launchURLString, forKey: "LCLaunchExtensionLaunchURL")
         sharedDefaults?.set(Date(), forKey: "LCLaunchExtensionLaunchDate")
 
         guard var components = URLComponents(string: "flekdeck://livecontainer-launch") else {
-            throw ShareExtensionError("Unable to build SideStore launch URL.")
+            throw ShareExtensionError("lc.shareExtension.error.sideStoreURL".loc)
         }
         var queryItems = [
             URLQueryItem(name: "bundle-name", value: "builtinSideStore")
@@ -557,7 +561,7 @@ final class ShareExtensionViewModel: ObservableObject {
         }
         components.queryItems = queryItems
         guard let launchURL = components.url else {
-            throw ShareExtensionError("Unable to build SideStore launch URL.")
+            throw ShareExtensionError("lc.shareExtension.error.sideStoreURL".loc)
         }
 
         LCShareExtensionLauncher.openURL(fromShareExtension: launchURL)
@@ -598,9 +602,9 @@ final class ShareExtensionViewModel: ObservableObject {
             sharedDefaults?.set(schemeToLaunch, forKey: "LCLaunchExtensionScheme")
             sharedDefaults?.set(item.app.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
             sharedDefaults?.set(item.container.folderName, forKey: "LCLaunchExtensionContainerName")
-            if let launchURLString {
-                sharedDefaults?.set(launchURLString, forKey: "LCLaunchExtensionLaunchURL")
-            }
+            // Set even when there is nothing to open, so that a link left from an
+            // earlier launch isn't.
+            sharedDefaults?.set(launchURLString, forKey: "LCLaunchExtensionLaunchURL")
             sharedDefaults?.set(Date(), forKey: "LCLaunchExtensionLaunchDate")
         }
 

@@ -13,7 +13,7 @@ enum FlekDeckKeys {
     static let wallpaperName = "FlekWallpaperName"   // bundled wallpaper asset name
     static let wallpaperPhoto = "FlekWallpaperPhoto" // file name of a user-picked photo wallpaper
     static let homeLayout = "FlekHomeLayout"         // "grid" | "list"
-    static let homeBarPosition = "FlekHomeBarPosition" // "bottom" | "side" — iPhone Duo only
+    static let homeBarPosition = "FlekHomeBarPosition" // "bottom" | "side", the default — iPhone Duo only
     static let launchedApps = "FlekLaunchedApps"     // bundle paths that have been opened at least once
     static let homeScreenOrder = "FlekHomeScreenOrder" // ordered IDs of all home screen items (default apps + installed)
     static let homeScreenPageSizes = "FlekHomeScreenPageSizes" // per-page item counts for custom page layouts
@@ -35,6 +35,16 @@ enum FlekHomeLayout: String {
 enum FlekHomeBarPosition: String {
     case bottom
     case side
+
+    /// Where they stand until a choice is made: beside the status bar. Only the
+    /// iPhone Duo has that column, so on any other device this changes nothing.
+    static let standard = FlekHomeBarPosition.side
+
+    /// The one chosen, or the standard one while none has been.
+    static var current: FlekHomeBarPosition {
+        LCUtils.appGroupUserDefault.string(forKey: FlekDeckKeys.homeBarPosition)
+            .flatMap(FlekHomeBarPosition.init(rawValue:)) ?? .standard
+    }
 }
 
 /// How FlekDeck draws its own glass, chosen on the Personalization page: Liquid
@@ -58,7 +68,7 @@ enum FlekDefaultAppKind: String, CaseIterable, Identifiable {
         switch self {
         case .flekstore: return "FlekSt0re"
         case .settings: return "lc.tabView.settings".loc
-        case .installer: return "Installer"
+        case .installer: return "lc.flek.installer.appName".loc
         }
     }
 
@@ -73,11 +83,15 @@ enum FlekDefaultAppKind: String, CaseIterable, Identifiable {
     /// The number in the corner of this app's home screen icon, as iOS badges
     /// an app with something waiting; 0 draws none. Settings counts what it is
     /// waiting on the user for: a certificate missing or no longer working,
-    /// and an end of Premium not looked at yet.
+    /// an end of Premium not looked at yet, and a newer FlekDeck to install.
+    /// The Installer counts the apps FlekSt0re installed that it has a newer
+    /// release of, as the App Store's icon does. FlekSt0re has no icon on the
+    /// home screen.
     func badgeCount(in model: SharedModel) -> Int {
         switch self {
         case .settings: return model.settingsAttentionCount
-        case .flekstore, .installer: return 0
+        case .installer: return FlekAppUpdates.shared.badgeCount(in: model)
+        case .flekstore: return 0
         }
     }
 }
@@ -120,15 +134,15 @@ enum FlekHomeItem: Identifiable, DragulaItem {
     /// What a tile draws, beyond which tile it is. Two items with the same
     /// `id` but different signatures are one tile showing something new — an
     /// app converted to shared or renamed, set to launch with JIT, paired for
-    /// Split View, a badge on Settings coming or going
-    /// — which the springboard has to be told about: its cells are configured
+    /// Split View, a badge coming or going, a new model for an app updated in
+    /// place — which the springboard has to be told about: its cells are configured
     /// once and then left alone, so a change that adds and removes nothing
     /// never reaches them otherwise. Install progress is deliberately absent;
     /// the queue drives that itself.
     var displaySignature: String {
         switch self {
         case .installed(let app):
-            return "\(id)|\(app.uiIsShared ? "s" : "p")|\(app.uiIsJITNeeded ? "j" : "")|\(splitPartnerID ?? "")|\(app.appInfo.displayName() ?? "")"
+            return "\(id)|\(app.uiIsShared ? "s" : "p")|\(app.uiIsJITNeeded ? "j" : "")|\(splitPartnerID ?? "")|\(app.appInfo.displayName() ?? "")|\(FlekAppUpdates.shared.showsIconBadge(for: app) ? "u" : "")|\(ObjectIdentifier(app).hashValue)"
         case .defaultApp(let kind):
             return "\(id)|\(kind.badgeCount(in: DataManager.shared.model))|\(splitPartnerID ?? "")"
         default:

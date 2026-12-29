@@ -12,6 +12,7 @@ struct AppsWidgetView: View {
 
     var body: some View {
         content
+            .modifier(ChosenLanguage(language: entry.language))
             .containerBackground(for: .widget) {
                 // Clear over the home screen's own glass (SystemGlassBackground);
                 // the usual grey should iOS ever stop taking the glass request.
@@ -144,14 +145,41 @@ private struct Message: View {
     let caption: LocalizedStringKey
 
     var body: some View {
+        // A small widget is a 148–170 point square. Where the words run longer
+        // than English ("Αγγίξτε παρατεταμένα και επιλέξτε…"), the instruction's
+        // end fell off it; a size smaller, with less margin, holds them.
+        ViewThatFits(in: .vertical) {
+            words(title: .headline, caption: .caption, padding: 16)
+            words(title: .subheadline.weight(.semibold), caption: .caption2, padding: 12)
+                .minimumScaleFactor(0.85)
+        }
+    }
+
+    private func words(title titleFont: Font, caption captionFont: Font, padding: CGFloat) -> some View {
         VStack(spacing: 4) {
             Text(title)
-                .font(.headline)
+                .font(titleFont)
             Text(caption)
-                .font(.caption)
+                .font(captionFont)
                 .foregroundStyle(.secondary)
         }
         .multilineTextAlignment(.center)
-        .padding()
+        .padding(padding)
+    }
+}
+
+/// Looks the widget's words up in the language picked for FlekDeck in its own
+/// settings, which the widget never sees as its own. Left to the device's
+/// language when there is none.
+private struct ChosenLanguage: ViewModifier {
+    let language: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let language {
+            content.environment(\.locale, Locale(identifier: language))
+        } else {
+            content
+        }
     }
 }

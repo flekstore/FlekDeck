@@ -164,7 +164,7 @@ extension LCUtils {
         case .ADP:
             return "ADP"
         default:
-            return "Unknown Store"
+            return "lc.flek.store.unknown".loc
         }
     }
     
@@ -228,20 +228,20 @@ extension LCUtils {
                 return false
             }
             
-            onServerMessage?("Please make sure the VPN is connected if the server is not in your local network.")
+            onServerMessage?("lc.flek.jitMsg.vpnHint".loc)
             
             do {
                 let launchJITUrlStr = "\(sideJITServerAddress)/\(deviceUDID)/\(Bundle.main.bundleIdentifier ?? "")"
                 guard let launchJITUrl = URL(string: launchJITUrlStr) else { return false }
                 let session = URLSession.shared
                 
-                onServerMessage?("Contacting SideJITServer at \(sideJITServerAddress)...")
+                onServerMessage?("lc.flek.jitMsg.contactingSideJIT %@".localizeWithFormat(sideJITServerAddress))
                 let request = URLRequest(url: launchJITUrl)
                 let (data, _) = try await session.data(for: request)
                 onServerMessage?(String(decoding: data, as: UTF8.self))
                 
             } catch {
-                onServerMessage?("Failed to contact SideJITServer: \(error)")
+                onServerMessage?("lc.flek.jitMsg.sideJITFailed %@".localizeWithFormat(String(describing: error)))
             }
             
             return false
@@ -251,11 +251,11 @@ extension LCUtils {
                 JITStresmerEBAddress = "http://[fd00::]:9172"
             }
             
-            onServerMessage?("Please make sure the VPN is connected if the server is not in your local network.")
+            onServerMessage?("lc.flek.jitMsg.vpnHint".loc)
             
             do {
                 
-                onServerMessage?("Contacting JitStreamer-EB server at \(JITStresmerEBAddress)...")
+                onServerMessage?("lc.flek.jitMsg.contactingJitStreamer %@".localizeWithFormat(JITStresmerEBAddress))
                 
                 let session = URLSession.shared
                 let decoder = JSONDecoder()
@@ -265,16 +265,16 @@ extension LCUtils {
                 let mountRequest = URLRequest(url: mountStatusUrl)
                 
                 // check mount status
-                onServerMessage?("Checking mount status...")
+                onServerMessage?("lc.flek.jitMsg.checkingMount".loc)
                 let (mountData, _) = try await session.data(for: mountRequest)
                 let mountResponseObj = try decoder.decode(JITStreamerEBMountResponse.self, from: mountData)
                 guard mountResponseObj.ok else {
-                    onServerMessage?(mountResponseObj.error ?? "Mounting failed with unknown error.")
+                    onServerMessage?(mountResponseObj.error ?? "lc.flek.jitMsg.mountFailed".loc)
                     return false
                 }
                 if mountResponseObj.mounting {
-                    onServerMessage?("Your device is currently mounting the developer disk image. Leave your device on and connected. Once this finishes, you can run JitStreamer again.")
-                    onServerMessage?("Check \(JITStresmerEBAddress)/mount_status for mounting status.")
+                    onServerMessage?("lc.flek.jitMsg.mounting".loc)
+                    onServerMessage?("lc.flek.jitMsg.mountStatus %@".localizeWithFormat("\(JITStresmerEBAddress)/mount_status"))
                     if let mountStatusUrl = URL(string: "\(JITStresmerEBAddress)/mount_status") {
                         await UIApplication.shared.open(mountStatusUrl)
                     }
@@ -283,17 +283,17 @@ extension LCUtils {
                 
                 // open safari to use /launch_app api
                 if let mountStatusUrl = URL(string: "\(JITStresmerEBAddress)/launch_app/\(Bundle.main.bundleIdentifier!)") {
-                    onServerMessage?("JIT acquisition will continue in the default browser.")
+                    onServerMessage?("lc.flek.jitMsg.continueInBrowser".loc)
                     await UIApplication.shared.open(mountStatusUrl)
                 }
                 return false
                 
                 
             } catch {
-                onServerMessage?("Failed to contact JitStreamer-EB server: \(error)")
+                onServerMessage?("lc.flek.jitMsg.jitStreamerFailed %@".localizeWithFormat(String(describing: error)))
             }
         } else if jitEnabler == .StosDebug || jitEnabler == .StosDebugLC {
-            guard let appName else { onServerMessage?("Unable to get App Name, Please try again."); return false }
+            guard let appName else { onServerMessage?("lc.flek.jitMsg.noAppName".loc); return false }
             var launchURLStr = "stosdebug://enableJIT?bundleId=\(Bundle.main.bundleIdentifier!)&appName=\(appName)"
             
             if let script = script, !script.isEmpty {
@@ -307,12 +307,12 @@ extension LCUtils {
                 // find an app that can respond to stosdebug://
                 var appToLaunch = DataManager.shared.model.apps.first { app in app.appInfo.urlSchemes().contains("stosdebug") }
                 guard let appToLaunch else {
-                    onServerMessage?("StosDebug is not installed in FlekDeck.")
+                    onServerMessage?("lc.flek.jitMsg.notInstalled %@".localizeWithFormat("StosDebug"))
                     return false
                 }
                 
                 if !appToLaunch.uiIsShared {
-                    onServerMessage?("StosDebug is installed in FlekDeck, but is not a shared app. Convert it to a shared app to continue.")
+                    onServerMessage?("lc.flek.jitMsg.notShared %@".localizeWithFormat("StosDebug"))
                     return false
                 }
                 // check if stosdebug is already running
@@ -326,19 +326,21 @@ extension LCUtils {
                     }
                 }
                 guard let freeScheme else {
-                    onServerMessage?("No free FlekDeck is available. Please either: \n(1)close one, \n(2)install a new one, \n(3)choose another method to enable JIT.")
+                    onServerMessage?("lc.flek.jitMsg.noFreeFlekDeck".loc)
                     return false
                 }
                 
                 let launchURL = URL(string: "\(freeScheme)://open-url?url=\(encodedStr)")!
                 LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                 LCUtils.appGroupUserDefault.set(appToLaunch.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
+                // One left from an earlier launch would be opened instead of this.
+                LCUtils.appGroupUserDefault.removeObject(forKey: "LCLaunchExtensionLaunchURL")
                 LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
-                onServerMessage?("JIT acquisition will continue in another FlekDeck.")
+                onServerMessage?("lc.flek.jitMsg.continueInAnother".loc)
                 
                 await UIApplication.shared.open(launchURL)
             } else {
-                onServerMessage?("JIT acquisition will continue in StosDebug.")
+                onServerMessage?("lc.flek.jitMsg.continueIn %@".localizeWithFormat("StosDebug"))
                 
                 await UIApplication.shared.open(URL(string: launchURLStr)!)
             }
@@ -360,12 +362,12 @@ extension LCUtils {
                 // find an app that can respond to stikjit://
                 var appToLaunch = DataManager.shared.model.apps.first { app in app.appInfo.urlSchemes().contains("stikjit") }
                 guard let appToLaunch else {
-                    onServerMessage?("StikDebug is not installed in FlekDeck.")
+                    onServerMessage?("lc.flek.jitMsg.notInstalled %@".localizeWithFormat("StikDebug"))
                     return false
                 }
                 
                 if !appToLaunch.uiIsShared {
-                    onServerMessage?("StikDebug is installed in FlekDeck, but is not a shared app. Convert it to a shared app to continue.")
+                    onServerMessage?("lc.flek.jitMsg.notShared %@".localizeWithFormat("StikDebug"))
                     return false
                 }
                 // check if stikdebug is already running
@@ -379,27 +381,29 @@ extension LCUtils {
                     }
                 }
                 guard let freeScheme else {
-                    onServerMessage?("No free FlekDeck is available. Please either: \n(1)close one, \n(2)install a new one, \n(3)choose another method to enable JIT.")
+                    onServerMessage?("lc.flek.jitMsg.noFreeFlekDeck".loc)
                     return false
                 }
                 
                 launchURL = URL(string: "\(freeScheme)://open-url?url=\(encodedStr)")!
                 LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                 LCUtils.appGroupUserDefault.set(appToLaunch.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
+                // One left from an earlier launch would be opened instead of this.
+                LCUtils.appGroupUserDefault.removeObject(forKey: "LCLaunchExtensionLaunchURL")
                 LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
-                onServerMessage?("JIT acquisition will continue in another FlekDeck.")
+                onServerMessage?("lc.flek.jitMsg.continueInAnother".loc)
                 
             } else {
                 launchURL = URL(string: launchURLStr)!
-                onServerMessage?("JIT acquisition will continue in StikDebug.")
+                onServerMessage?("lc.flek.jitMsg.continueIn %@".localizeWithFormat("StikDebug"))
             }
             // Nothing takes the link where StikDebug is not installed, and
             // without a word the wait for JIT would just go on.
             if await !UIApplication.shared.open(launchURL), jitEnabler == .StikJIT {
-                onServerMessage?("StikDebug could not be opened. Is it installed? Need Help in Settings › JIT shows how to set it up.")
+                onServerMessage?("lc.flek.jitMsg.stikDebugNotOpened".loc)
             }
         } else if jitEnabler == .SideStore {
-            onServerMessage?("JIT acquisition will continue in SideStore.")
+            onServerMessage?("lc.flek.jitMsg.continueIn %@".localizeWithFormat("SideStore"))
             let launchURL = URL(string: "sidestore://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)")!
             await UIApplication.shared.open(launchURL)
         }

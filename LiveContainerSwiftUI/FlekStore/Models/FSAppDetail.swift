@@ -29,11 +29,12 @@ struct FSAppDetail: Codable {
     /// ISO-8601 with fractional seconds, e.g. "2026-08-12T19:33:00.000Z".
     let date: String?
     let isAdult: Bool?
-
-    // NOTE: the response also carries `install_url`, but unlike the list
-    // endpoint's it is a bare filename ("alienInvasion.ipa") rather than a URL.
-    // Installs therefore always go through the `FSAppModel` the row was built
-    // from, which holds the real download URL.
+    /// Unlike the list endpoint's, a bare file name ("alienInvasion.ipa") rather
+    /// than a URL. Installs therefore go through the `FSAppModel` the row was
+    /// built from, which holds the real download URL. An update builds its link
+    /// from it (see `FlekAppUpdates`): the file keeps its name across versions,
+    /// in the folder the app was installed from.
+    let install_url: String?
 
     // MARK: Display
 

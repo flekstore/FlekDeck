@@ -20,6 +20,7 @@
 //
 
 #import "LCDevicePairing.h"
+#import "../../LiveContainer/Localization.h"
 #import <dlfcn.h>
 #import <dns_sd.h>
 #import <netinet/in.h>
@@ -157,7 +158,7 @@ static NSError *LCPairingError(LCDevicePairingError code, NSString *description)
     _completion = [completion copy];
 
     if(!LCLoadPairingLibrary()) {
-        [self finishWithFile:nil error:LCPairingError(LCDevicePairingErrorUnavailable, @"IdevicePairing.dylib could not be loaded.")];
+        [self finishWithFile:nil error:LCPairingError(LCDevicePairingErrorUnavailable, @"lc.flek.jit.pair.error.library".loc)];
         return;
     }
 
@@ -172,7 +173,7 @@ static NSError *LCPairingError(LCDevicePairingError code, NSString *description)
 
     uint16_t port = 0;
     if(![self listenOnPort:&port]) {
-        [self finishWithFile:nil error:LCPairingError(LCDevicePairingErrorNetwork, @"Could not open a port for the device to connect to.")];
+        [self finishWithFile:nil error:LCPairingError(LCDevicePairingErrorNetwork, @"lc.flek.jit.pair.error.port".loc)];
         return;
     }
     DNSServiceErrorType advertised = [self advertiseOnPort:port];
@@ -284,7 +285,7 @@ static void LCAdvertisementReply(DNSServiceRef service, DNSServiceFlags flags, D
     if(code == kDNSServiceErr_PolicyDenied) {
         return LCPairingError(LCDevicePairingErrorLocalNetworkDenied, @"Local Network access is turned off for this app.");
     }
-    return LCPairingError(LCDevicePairingErrorNetwork, [NSString stringWithFormat:@"Could not advertise on the network (%d).", (int)code]);
+    return LCPairingError(LCDevicePairingErrorNetwork, [NSString stringWithFormat:@"lc.flek.jit.pair.error.advertise %d".loc, (int)code]);
 }
 
 - (void)stopAdvertising {
@@ -332,7 +333,7 @@ static void LCPairingAsksForPIN(const char *pin, void *context) {
             int code = errno;
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self note:[NSString stringWithFormat:@"Listening socket lost (%d)", code]];
-                [self finishWithFile:nil error:LCPairingError(LCDevicePairingErrorNetwork, @"The connection for pairing was lost. Try again.")];
+                [self finishWithFile:nil error:LCPairingError(LCDevicePairingErrorNetwork, @"lc.flek.jit.pair.error.connectionLost".loc)];
             });
             return;
         }

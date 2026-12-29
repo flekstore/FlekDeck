@@ -25,6 +25,22 @@
 /// apps, where they were listed as a second, shared copy of the app. Call once
 /// at launch, before the app list is read.
 + (void)recoverAfterLaunch;
+
+/// Where a private app's next start finds its data container, for what FlekDeck
+/// prepares in it beforehand (FlekGeode, FlekLauncherGuestSigning). A window
+/// opened while the copy the last one left waits to be put back runs on that
+/// copy, which holds the session that just ended while the container in
+/// Documents doesn't have it yet: Geode's restart always opens one so. That copy
+/// is returned, and held for the start: it stays where it is until
+/// +releaseStagedContainer:holder:, and is then put back as a closed window's
+/// copy is, unless the new window has taken it over. Otherwise any copy is
+/// settled now, as the start would settle it, and nil is returned: the container
+/// in Documents is the one. Blocking.
++ (NSURL *)stagedContainerForStartOf:(NSString *)dataUUID inWindow:(BOOL)inWindow holder:(NSUUID *)holder
+    NS_SWIFT_NAME(stagedContainer(forStartOf:inWindow:holder:));
+/// Once the start is under way or has failed, for a copy the call above held.
++ (void)releaseStagedContainer:(NSString *)dataUUID holder:(NSUUID *)holder
+    NS_SWIFT_NAME(releaseStagedContainer(_:holder:));
 @end
 
 API_AVAILABLE(ios(16.0))
@@ -58,6 +74,9 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic) CGFloat scaleRatio;
 /// Volume control for this window's guest.
 @property(nonatomic, readonly) LCGuestVolume *audio;
+/// Whether the window is out of sight with FlekDeck in front: behind the home screen
+/// or another window. The dock says so. Most apps are silent then, as on iOS.
+@property(nonatomic) BOOL isPutAway;
 @property(nonatomic) UIView* contentView;
 @property(nonatomic) _UIScenePresenter *presenter;
 @property(nonatomic) UIMutableApplicationSceneSettings *settings;
@@ -69,7 +88,16 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic, readonly) bool isAppTerminationCleanUpCalled;
 @property(nonatomic) _UISceneHostingController *hostingController API_AVAILABLE(ios(17.0));
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate;
+/// Whether the guest is told when FlekDeck leaves the screen. Off while its video
+/// or its window floats, which holds it in front whatever FlekDeck does. Back on,
+/// it is told where FlekDeck is by then.
 - (void)setBackgroundNotificationEnabled:(bool)enabled;
+/// Whether the guest is being held in front, by the call above.
+@property(nonatomic, readonly) BOOL isHeldInFront;
+/// Set once the floating window's restore button is bringing FlekDeck back to the
+/// front. The float may be over before FlekDeck gets there, and a guest let go then
+/// must not be sent to the background for that moment: a player pauses there.
+@property(nonatomic) BOOL isHostReturning;
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)updateSettingsWithBlock:(void(^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)appTerminationCleanUp;

@@ -31,6 +31,11 @@
 // has set it up. The handler gets whether a start was asked for, on the main
 // queue; the tunnel itself is up a moment later.
 + (void)startBuiltInVPNWithCompletionHandler:(void (^)(BOOL requested))completionHandler;
+// Turns FlekDeck's own VPN off again: JIT is on for the app it was turned on
+// for, and the app needs no connection from here. Uses the configuration the
+// start above loaded where there was one, as a single-mode guest has its
+// bundle identifier changed by then.
++ (void)stopBuiltInVPN;
 @end
 
 // Staging of private apps for windows, used by AppSceneViewController.m and by a

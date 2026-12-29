@@ -93,7 +93,7 @@ final class FlekWidgetSync {
 
         let darkIcons = LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon")
         let scheme = LCUtils.appUrlScheme() ?? "flekdeck"
-        var list = WidgetAppList(apps: [])
+        var list = WidgetAppList(apps: [], language: FlekAppLanguage.chosen)
         var icons: [String: UIImage] = [:]
         for app in apps {
             guard let id = app.appInfo.relativeBundlePath else { continue }

@@ -24,6 +24,10 @@ struct WidgetAppList: Codable, Equatable {
 
     /// Every app on FlekDeck's home screen, in its order.
     var apps: [App]
+    /// The language picked for FlekDeck in its own settings, as a language
+    /// folder name; nil while it follows the device, as the widget does then
+    /// by itself. Not in lists written before there was one.
+    var language: String?
 
     /// The widget's kinds, one for each size (AppsWidget.swift says why).
     /// FlekDeck reloads them all.

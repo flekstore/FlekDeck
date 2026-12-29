@@ -329,3 +329,38 @@ struct FlekGlassCircleButton: View {
         .buttonStyle(.plain)
     }
 }
+
+/// A sheet's or page's title in the navigation bar, as `.principal` content.
+///
+/// One line at the bar's own size, as a standard title, while it fits. Where a
+/// translation runs longer than the room the bar's buttons leave ("Seleccionar
+/// contenedores no utilizados" beside Cancel and Done), it takes a second line
+/// at a slightly smaller size instead of being cut off with "…".
+struct FlekBarTitle: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        if #available(iOS 16.0, *) {
+            ViewThatFits(in: .horizontal) {
+                Text(text)
+                    .font(.headline)
+                    .lineLimit(1)
+                twoLines
+            }
+        } else {
+            twoLines
+        }
+    }
+
+    private var twoLines: some View {
+        Text(text)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .minimumScaleFactor(0.85)
+    }
+}
